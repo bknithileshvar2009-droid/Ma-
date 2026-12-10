@@ -103,7 +103,7 @@ service cloud.firestore {
           'sessionRevokedBefore', 'notifyMessages', 'notifyAnnouncements',
           'notifyEvents', 'notifyComments', 'themePreference', 'accentColor',
           'wallpaper', 'animationIntensity', 'customCursor', 'customBadge',
-          'hiddenWidgets', 'blockedUids', 'avatarConfig', 'universeTheme',
+          'hiddenWidgets', 'blockedUids', 'archivedConversationIds', 'avatarConfig', 'universeTheme',
           'universeQuote', 'universeStatus', 'universeWidgets', 'birthday',
           'anniversaryDate', 'musicTaste', 'favoriteTrack', 'favoritePostIds',
           'unlockedFrames', 'activeFrame', 'joinedAt', 'createdAt', 'updatedAt'
@@ -134,6 +134,7 @@ service cloud.firestore {
         (!('customBadge' in data) || (data.customBadge is string && data.customBadge.size() <= 40)) &&
         (!('hiddenWidgets' in data) || (data.hiddenWidgets is list && data.hiddenWidgets.size() <= 20)) &&
         (!('blockedUids' in data) || (data.blockedUids is list && data.blockedUids.size() <= 100)) &&
+        (!('archivedConversationIds' in data) || (data.archivedConversationIds is list && data.archivedConversationIds.size() <= 200)) &&
         (!('avatarConfig' in data) || data.avatarConfig is map) &&
         (!('universeTheme' in data) || data.universeTheme in ['nebula', 'cyberloft', 'aurora_cabin', 'zen_garden', 'obsidian_lounge']) &&
         (!('universeQuote' in data) || (data.universeQuote is string && data.universeQuote.size() <= 140)) &&
@@ -254,7 +255,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'conversationId', 'senderId', 'senderName', 'text', 'imageUrl',
-          'mediaType', 'mediaUrl', 'replyToId', 'replyToPreview', 'replyToSender',
+          'mediaType', 'mediaUrl', 'mediaName', 'replyToId', 'replyToPreview', 'replyToSender',
           'forwardedFrom', 'reactions', 'editedAt', 'deleted', 'createdAt', 'updatedAt'
         ]) &&
         data.conversationId == conversationId &&
@@ -262,8 +263,9 @@ service cloud.firestore {
         data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
         data.text is string && data.text.size() <= 2000 &&
         data.imageUrl is string && data.imageUrl.size() <= 450000 &&
-        (!('mediaType' in data) || data.mediaType in ['none', 'image', 'video', 'audio']) &&
+        (!('mediaType' in data) || data.mediaType in ['none', 'image', 'video', 'audio', 'document']) &&
         (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 650000)) &&
+        (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 160)) &&
         data.replyToId is string && data.replyToId.size() <= 128 &&
         data.replyToPreview is string && data.replyToPreview.size() <= 200 &&
         data.replyToSender is string && data.replyToSender.size() <= 64 &&
@@ -1076,7 +1078,7 @@ service cloud.firestore {
               'notifyMessages', 'notifyAnnouncements', 'notifyEvents',
               'notifyComments', 'themePreference', 'accentColor', 'wallpaper',
               'animationIntensity', 'customCursor', 'customBadge',
-              'hiddenWidgets', 'blockedUids', 'avatarConfig', 'universeTheme',
+              'hiddenWidgets', 'blockedUids', 'archivedConversationIds', 'avatarConfig', 'universeTheme',
               'universeQuote', 'universeStatus', 'universeWidgets', 'birthday',
               'anniversaryDate', 'musicTaste', 'favoriteTrack', 'favoritePostIds',
               'unlockedFrames', 'activeFrame', 'updatedAt'
@@ -1222,7 +1224,8 @@ service cloud.firestore {
               incoming().deleted == true &&
               incoming().text == 'This message was deleted.' &&
               incoming().imageUrl == '' &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'text', 'imageUrl', 'mediaType', 'mediaUrl', 'updatedAt'])
+              (!('mediaName' in incoming()) || incoming().mediaName == '') &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'text', 'imageUrl', 'mediaType', 'mediaUrl', 'mediaName', 'updatedAt'])
             ) ||
             (
               existing().senderId == request.auth.uid &&

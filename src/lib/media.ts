@@ -191,6 +191,34 @@ export async function uploadWorkspaceFile(
   }
 }
 
+export async function uploadChatDocument(
+  file: File,
+  uid: string,
+): Promise<{ url: string; fileName: string }> {
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error('Documents must be 12 MB or smaller.');
+  }
+
+  try {
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storageRef = ref(storage, `ma2/chat_docs/${uid}_${Date.now()}_${safeName}`);
+    const uploadTask = uploadBytes(storageRef, file, {
+      contentType: file.type || 'application/octet-stream',
+    });
+    const url = await Promise.race([
+      uploadTask.then((snap) => getDownloadURL(snap.ref)),
+      new Promise<string>((_, reject) => setTimeout(() => reject(new Error('storage-timeout')), 4500)),
+    ]);
+    return { url, fileName: file.name.slice(0, 160) };
+  } catch {
+    const dataUrl = await readFileAsDataUrl(file);
+    if (dataUrl.length > 580000) {
+      throw new Error('Document exceeds 420 KB inline limit when Firebase Storage is unavailable.');
+    }
+    return { url: dataUrl, fileName: file.name.slice(0, 160) };
+  }
+}
+
 export async function uploadCallRecording(
   blob: Blob,
   kind: 'audio' | 'video',

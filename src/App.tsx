@@ -1012,6 +1012,22 @@ function Ma2App() {
     }
   };
 
+  const handleDismissIncomingCall = (callId: string) => {
+    setDismissedCallIds((prev) => (prev.includes(callId) ? prev : [...prev, callId]));
+    const targetCall = calls.find((c) => c.id === callId);
+    if (
+      targetCall &&
+      targetCall.status === 'ringing' &&
+      targetCall.invitedUids.length <= 2
+    ) {
+      void updateDoc(doc(db, 'calls', callId), {
+        status: 'ended',
+        endedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  };
+
   return (
     <PersonalizationProvider profile={profile}>
       <WelcomeSplash />
@@ -1046,9 +1062,7 @@ function Ma2App() {
                 setPendingCallId(callId);
                 setActiveTab('connect');
               }}
-              onDismissCall={(callId) => {
-                setDismissedCallIds((prev) => (prev.includes(callId) ? prev : [...prev, callId]));
-              }}
+              onDismissCall={handleDismissIncomingCall}
             >
               {activeTab === 'stories' && (
                 <StoriesView
@@ -1069,22 +1083,6 @@ function Ma2App() {
                   activeConversationId={activeConversationId}
                   onSelectConversation={setActiveConversationId}
                   onStartCall={handleStartCallShortcut}
-                />
-              )}
-
-              {(activeTab === 'connect' || liveCallId !== null) && (
-                <ConnectView
-                  currentUser={profile}
-                  isAdmin={isAdmin}
-                  friends={friends}
-                  calls={calls}
-                  initialCallId={pendingCallId}
-                  onClearInitialCallId={() => setPendingCallId(null)}
-                  isFloatingPip={activeTab !== 'connect'}
-                  onActiveCallChange={setLiveCallId}
-                  onMinimizeToPip={() => setActiveTab(lastNonConnectTab)}
-                  onOpenConnect={() => setActiveTab('connect')}
-                  onOpenArchive={() => setActiveTab('archive')}
                 />
               )}
 
@@ -1109,9 +1107,7 @@ function Ma2App() {
                 setPendingCallId(callId);
                 setActiveTab('connect');
               }}
-              onDismissCall={(callId) => {
-                setDismissedCallIds((prev) => (prev.includes(callId) ? prev : [...prev, callId]));
-              }}
+              onDismissCall={handleDismissIncomingCall}
             >
             {activeTab === 'universe' && (
               <UniverseView
@@ -1163,22 +1159,6 @@ function Ma2App() {
                 activeConversationId={activeConversationId}
                 onSelectConversation={setActiveConversationId}
                 onStartCall={handleStartCallShortcut}
-              />
-            )}
-
-            {(activeTab === 'connect' || liveCallId !== null) && (
-              <ConnectView
-                currentUser={profile}
-                isAdmin={isAdmin}
-                friends={friends}
-                calls={calls}
-                initialCallId={pendingCallId}
-                onClearInitialCallId={() => setPendingCallId(null)}
-                isFloatingPip={activeTab !== 'connect'}
-                onActiveCallChange={setLiveCallId}
-                onMinimizeToPip={() => setActiveTab(lastNonConnectTab)}
-                onOpenConnect={() => setActiveTab('connect')}
-                onOpenArchive={() => setActiveTab('archive')}
               />
             )}
 
@@ -1405,6 +1385,33 @@ function Ma2App() {
               />
             )}
           </AppShell>
+          )}
+
+          {/* Single stable ConnectView instance so active WebRTC calls survive shell transitions */}
+          {(activeTab === 'connect' || liveCallId !== null) && (
+            <div
+              className={
+                activeTab === 'connect'
+                  ? 'fixed inset-x-0 top-14 sm:top-16 bottom-16 z-20 overflow-y-auto p-2.5 sm:p-5 lg:p-6'
+                  : 'contents'
+              }
+            >
+              <div className={activeTab === 'connect' ? 'max-w-6xl mx-auto' : 'contents'}>
+                <ConnectView
+                  currentUser={profile}
+                  isAdmin={isAdmin}
+                  friends={friends}
+                  calls={calls}
+                  initialCallId={pendingCallId}
+                  onClearInitialCallId={() => setPendingCallId(null)}
+                  isFloatingPip={activeTab !== 'connect'}
+                  onActiveCallChange={setLiveCallId}
+                  onMinimizeToPip={() => setActiveTab(lastNonConnectTab)}
+                  onOpenConnect={() => setActiveTab('connect')}
+                  onOpenArchive={() => setActiveTab('archive')}
+                />
+              </div>
+            </div>
           )}
         </div>
       )}

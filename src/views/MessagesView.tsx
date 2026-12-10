@@ -19,6 +19,7 @@ import {
   Camera,
   Check,
   CheckCheck,
+  Copy,
   Edit3,
   FileText,
   Film,
@@ -53,7 +54,7 @@ import {
   makeSafeId,
   toMillis,
 } from '../lib/firebase';
-import { uploadPrivateMedia, uploadVoiceNote } from '../lib/media';
+import { uploadChatDocument, uploadPrivateMedia, uploadVoiceNote } from '../lib/media';
 import { LiveCameraModal } from '../components/LiveCameraModal';
 import type {
   AppNotification,
@@ -105,8 +106,19 @@ export function MessagesView({
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
 
-  // Home chat tabs
+  // Home chat tabs & search
   const [chatTab, setChatTab] = useState<'all' | 'unread' | 'friends' | 'groups' | 'archived'>('all');
+  const [homeSearch, setHomeSearch] = useState('');
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [localArchivedIds, setLocalArchivedIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(`ma2_archived_chats_${currentUser.uid}`);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
 
   // Voice recording
   const [recording, setRecording] = useState(false);
@@ -145,7 +157,10 @@ export function MessagesView({
   const typingTimerRef = useRef<number | null>(null);
 
   const blockedSet = useMemo(() => new Set(currentUser.blockedUids || []), [currentUser.blockedUids]);
-  const archivedSet = useMemo(() => new Set(currentUser.archivedConversationIds || []), [currentUser.archivedConversationIds]);
+  const archivedSet = useMemo(
+    () => new Set([...(currentUser.archivedConversationIds || []), ...localArchivedIds]),
+    [currentUser.archivedConversationIds, localArchivedIds],
+  );
 
   const friendMap = useMemo(() => {
     const map = new Map<string, Profile>();
@@ -195,6 +210,7 @@ export function MessagesView({
   };
 
   const sortedConversations = useMemo(() => {
+    const q = homeSearch.trim().toLowerCase();
     const list = [...conversations].sort(
       (a, b) => toMillis(b.lastMessageAt || b.updatedAt) - toMillis(a.lastMessageAt || a.updatedAt),
     );
@@ -204,6 +220,13 @@ export function MessagesView({
       const unreadCount =
         conv.type === 'direct' && info.otherId ? unreadBySender.get(info.otherId) || 0 : 0;
 
+      if (q) {
+        const matchesSearch =
+          info.title.toLowerCase().includes(q) ||
+          (conv.lastMessageText || '').toLowerCase().includes(q);
+        if (!matchesSearch) return false;
+      }
+
       if (chatTab === 'archived') return isArchived;
       if (isArchived) return false; // hide archived from other tabs
 
@@ -212,12 +235,64 @@ export function MessagesView({
       if (chatTab === 'groups') return conv.type === 'group';
       return true; // 'all'
     });
-  }, [conversations, archivedSet, chatTab, unreadBySender, friendMap, blockedSet]);
+  }, [conversations, archivedSet, chatTab, homeSearch, unreadBySender, friendMap, blockedSet]);
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) || null,
     [conversations, activeConversationId],
   );
+
+  // Clean up timers and active voice recorder on unmount
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
+
+  // Support Android/browser back button returning from conversation to chat list
+  useEffect(() => {
+    if (!activeConversationId) return;
+    const stateKey = { ma2ChatConv: activeConversationId };
+    try {
+      if ((window.history.state as { ma2ChatConv?: string } | null)?.ma2ChatConv !== activeConversationId) {
+        window.history.pushState(stateKey, '');
+      }
+    } catch {
+      // ignore history errors inside sandboxed iframes
+    }
+    const handlePop = () => {
+      onSelectConversation(null);
+    };
+    window.addEventListener('popstate', handlePop);
+    return () => {
+      window.removeEventListener('popstate', handlePop);
+    };
+  }, [activeConversationId, onSelectConversation]);
+
+  // Clear unread message notifications for the active conversation
+  useEffect(() => {
+    if (!activeConversation) return;
+    const otherIds = new Set(
+      activeConversation.participantIds.filter((id) => id !== currentUser.uid),
+    );
+    const toMarkRead = notifications.filter(
+      (n) => !n.read && n.type === 'message' && otherIds.has(n.senderUid),
+    );
+    if (toMarkRead.length === 0) return;
+    const batch = writeBatch(db);
+    toMarkRead.slice(0, 25).forEach((n) => {
+      batch.update(doc(db, 'notifications', n.id), { read: true });
+    });
+    void batch.commit().catch(() => {});
+  }, [activeConversation, notifications, currentUser.uid]);
 
   // Subscribe to messages & member typing/read state
   useEffect(() => {
@@ -307,10 +382,17 @@ export function MessagesView({
     setError('');
     setUploadingMedia(true);
     try {
-      const uploaded = await uploadPrivateMedia(file, 'chat', currentUser.uid);
-      setMediaUrl(uploaded.url);
-      setMediaType(kind === 'document' ? 'document' : uploaded.mediaType);
-      setMediaName(file.name);
+      if (kind === 'document') {
+        const uploadedDoc = await uploadChatDocument(file, currentUser.uid);
+        setMediaUrl(uploadedDoc.url);
+        setMediaType('document');
+        setMediaName(uploadedDoc.fileName);
+      } else {
+        const uploaded = await uploadPrivateMedia(file, 'chat', currentUser.uid);
+        setMediaUrl(uploaded.url);
+        setMediaType(uploaded.mediaType);
+        setMediaName(file.name.slice(0, 160));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not attach media.');
     } finally {
@@ -391,10 +473,9 @@ export function MessagesView({
     try {
       const msgId = makeSafeId('msg');
       const now = serverTimestamp();
-      const batch = writeBatch(db);
-
       const resolvedType = mediaUrl ? mediaType : 'none';
       const legacyImageUrl = resolvedType === 'image' ? mediaUrl : '';
+      const cleanDocName = (mediaName || 'Document').slice(0, 160);
       const fallbackSummary =
         resolvedType === 'audio'
           ? 'Sent a voice message'
@@ -403,56 +484,75 @@ export function MessagesView({
             : resolvedType === 'image'
               ? 'Shared an image'
               : resolvedType === 'document'
-                ? `Shared file: ${mediaName || 'Document'}`
+                ? `Shared file: ${cleanDocName}`
                 : 'New message';
 
-      batch.set(doc(db, 'conversations', activeConversation.id, 'messages', msgId), {
-        conversationId: activeConversation.id,
-        senderId: currentUser.uid,
-        senderName: currentUser.displayName,
-        text: cleanText,
-        imageUrl: legacyImageUrl,
-        mediaType: resolvedType,
-        mediaUrl: mediaUrl || '',
-        mediaName: mediaName || '',
-        replyToId: replyTarget?.id || '',
-        replyToPreview: replyTarget
-          ? (replyTarget.text || 'Media attachment').slice(0, 180)
-          : '',
-        replyToSender: replyTarget?.senderName || '',
-        reactions: {},
-        deleted: false,
-        createdAt: now,
-        updatedAt: now,
-      });
+      const buildBatch = (useCompatDocument: boolean) => {
+        const b = writeBatch(db);
+        const msgPayload: Record<string, unknown> = {
+          conversationId: activeConversation.id,
+          senderId: currentUser.uid,
+          senderName: currentUser.displayName,
+          text:
+            useCompatDocument && resolvedType === 'document'
+              ? (cleanText ? `${cleanText}\n📎 ${cleanDocName}` : `📎 ${cleanDocName}`).slice(0, 2000)
+              : cleanText,
+          imageUrl: legacyImageUrl,
+          mediaType: useCompatDocument && resolvedType === 'document' ? 'none' : resolvedType,
+          mediaUrl: mediaUrl || '',
+          replyToId: replyTarget?.id || '',
+          replyToPreview: replyTarget
+            ? (replyTarget.text || 'Media attachment').slice(0, 180)
+            : '',
+          replyToSender: replyTarget?.senderName || '',
+          reactions: {},
+          deleted: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        if (!useCompatDocument && resolvedType === 'document') {
+          msgPayload.mediaName = cleanDocName;
+        }
 
-      batch.update(doc(db, 'conversations', activeConversation.id), {
-        lastMessageText: (cleanText || fallbackSummary).slice(0, 400),
-        lastMessageSenderId: currentUser.uid,
-        lastMessageAt: now,
-        updatedAt: now,
-      });
+        b.set(doc(db, 'conversations', activeConversation.id, 'messages', msgId), msgPayload);
 
-      const ownMemberRef = doc(db, 'conversations', activeConversation.id, 'members', currentUser.uid);
-      if (membersState.some((m) => m.uid === currentUser.uid)) {
-        batch.update(ownMemberRef, {
-          displayName: currentUser.displayName,
-          isTyping: false,
-          typingAt: now,
-          lastReadAt: now,
+        b.update(doc(db, 'conversations', activeConversation.id), {
+          lastMessageText: (cleanText || fallbackSummary).slice(0, 400),
+          lastMessageSenderId: currentUser.uid,
+          lastMessageAt: now,
+          updatedAt: now,
         });
-      } else {
-        batch.set(ownMemberRef, {
-          uid: currentUser.uid,
-          displayName: currentUser.displayName,
-          isTyping: false,
-          typingAt: now,
-          lastReadAt: now,
-          joinedAt: now,
-        });
+
+        const ownMemberRef = doc(db, 'conversations', activeConversation.id, 'members', currentUser.uid);
+        if (membersState.some((m) => m.uid === currentUser.uid)) {
+          b.update(ownMemberRef, {
+            displayName: currentUser.displayName,
+            isTyping: false,
+            typingAt: now,
+            lastReadAt: now,
+          });
+        } else {
+          b.set(ownMemberRef, {
+            uid: currentUser.uid,
+            displayName: currentUser.displayName,
+            isTyping: false,
+            typingAt: now,
+            lastReadAt: now,
+            joinedAt: now,
+          });
+        }
+        return b;
+      };
+
+      try {
+        await buildBatch(false).commit();
+      } catch (commitErr) {
+        if (resolvedType === 'document') {
+          await buildBatch(true).commit();
+        } else {
+          throw commitErr;
+        }
       }
-
-      await batch.commit();
 
       const recipients = activeConversation.participantIds.filter((id) => id !== currentUser.uid);
       for (const recipientUid of recipients) {
@@ -558,21 +658,39 @@ export function MessagesView({
 
   const handleDeleteOwnMessage = async (msg: ChatMessage) => {
     if (!activeConversation || msg.senderId !== currentUser.uid) return;
+    const payload: Record<string, unknown> = {
+      deleted: true,
+      text: 'This message was deleted.',
+      imageUrl: '',
+      mediaType: 'none',
+      mediaUrl: '',
+      updatedAt: serverTimestamp(),
+    };
+    if (msg.mediaName) {
+      payload.mediaName = '';
+    }
     try {
-      await updateDoc(doc(db, 'conversations', activeConversation.id, 'messages', msg.id), {
-        deleted: true,
-        text: 'This message was deleted.',
-        imageUrl: '',
-        mediaType: 'none',
-        mediaUrl: '',
-        updatedAt: serverTimestamp(),
-      });
+      await updateDoc(doc(db, 'conversations', activeConversation.id, 'messages', msg.id), payload);
     } catch (err) {
       handleFirestoreError(
         err,
         OperationType.UPDATE,
         `conversations/${activeConversation.id}/messages/${msg.id}`,
       );
+    }
+  };
+
+  const handleCopyMessage = async (msg: ChatMessage) => {
+    const content = msg.text || msg.mediaName || '';
+    if (!content) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMsgId(msg.id);
+      window.setTimeout(() => {
+        setCopiedMsgId((curr) => (curr === msg.id ? null : curr));
+      }, 1500);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -584,34 +702,48 @@ export function MessagesView({
       forwardingMsg.mediaType || (forwardingMsg.imageUrl ? 'image' : 'none');
     const resolvedUrl = forwardingMsg.mediaUrl || forwardingMsg.imageUrl || '';
 
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'conversations', targetConv.id, 'messages', msgId), {
-      conversationId: targetConv.id,
-      senderId: currentUser.uid,
-      senderName: currentUser.displayName,
-      text: forwardingMsg.text,
-      imageUrl: resolvedType === 'image' ? resolvedUrl : '',
-      mediaType: resolvedType,
-      mediaUrl: resolvedUrl,
-      mediaName: forwardingMsg.mediaName || '',
-      replyToId: '',
-      replyToPreview: '',
-      replyToSender: '',
-      forwardedFrom: forwardingMsg.senderName,
-      reactions: {},
-      deleted: false,
-      createdAt: now,
-      updatedAt: now,
-    });
-    batch.update(doc(db, 'conversations', targetConv.id), {
-      lastMessageText: (forwardingMsg.text || 'Forwarded media').slice(0, 400),
-      lastMessageSenderId: currentUser.uid,
-      lastMessageAt: now,
-      updatedAt: now,
-    });
+    const buildForwardBatch = (useCompatDoc: boolean) => {
+      const b = writeBatch(db);
+      const payload: Record<string, unknown> = {
+        conversationId: targetConv.id,
+        senderId: currentUser.uid,
+        senderName: currentUser.displayName,
+        text: forwardingMsg.text,
+        imageUrl: resolvedType === 'image' ? resolvedUrl : '',
+        mediaType: useCompatDoc && resolvedType === 'document' ? 'none' : resolvedType,
+        mediaUrl: resolvedUrl,
+        replyToId: '',
+        replyToPreview: '',
+        replyToSender: '',
+        forwardedFrom: forwardingMsg.senderName,
+        reactions: {},
+        deleted: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (!useCompatDoc && resolvedType === 'document' && forwardingMsg.mediaName) {
+        payload.mediaName = forwardingMsg.mediaName.slice(0, 160);
+      }
+      b.set(doc(db, 'conversations', targetConv.id, 'messages', msgId), payload);
+      b.update(doc(db, 'conversations', targetConv.id), {
+        lastMessageText: (forwardingMsg.text || 'Forwarded media').slice(0, 400),
+        lastMessageSenderId: currentUser.uid,
+        lastMessageAt: now,
+        updatedAt: now,
+      });
+      return b;
+    };
 
     try {
-      await batch.commit();
+      try {
+        await buildForwardBatch(false).commit();
+      } catch (commitErr) {
+        if (resolvedType === 'document') {
+          await buildForwardBatch(true).commit();
+        } else {
+          throw commitErr;
+        }
+      }
       setForwardingMsg(null);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `conversations/${targetConv.id}/messages`);
@@ -619,17 +751,23 @@ export function MessagesView({
   };
 
   const toggleArchiveConversation = async (convId: string) => {
-    const current = currentUser.archivedConversationIds || [];
-    const next = current.includes(convId)
-      ? current.filter((id) => id !== convId)
-      : [...current, convId];
+    const merged = Array.from(archivedSet);
+    const next = merged.includes(convId)
+      ? merged.filter((id) => id !== convId)
+      : [...merged, convId].slice(0, 200);
+    setLocalArchivedIds(next);
+    try {
+      window.localStorage.setItem(`ma2_archived_chats_${currentUser.uid}`, JSON.stringify(next));
+    } catch {
+      // ignore storage quota issues
+    }
     try {
       await updateDoc(doc(db, 'profiles', currentUser.uid), {
         archivedConversationIds: next,
         updatedAt: serverTimestamp(),
       });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `profiles/${currentUser.uid}`);
+    } catch {
+      // Keep local archived state even if Firestore rules have not been redeployed yet
     }
   };
 
@@ -872,6 +1010,30 @@ export function MessagesView({
             <MessageSquarePlus className="w-4 h-4" />
             New
           </button>
+        </div>
+
+        {/* Real-time Conversation Search */}
+        <div className="px-3 pt-2.5 pb-1 bg-slate-100/50 dark:bg-black/10">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={homeSearch}
+              onChange={(e) => setHomeSearch(e.target.value)}
+              placeholder="Search chats or friends..."
+              className="w-full pl-8 pr-8 py-2 rounded-xl ma2-input text-xs focus:outline-none focus:border-blue-500"
+            />
+            {homeSearch && (
+              <button
+                type="button"
+                onClick={() => setHomeSearch('')}
+                aria-label="Clear chat search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Navigation Tabs: All, Unread, Friends, Groups, Archived */}
@@ -1303,15 +1465,22 @@ export function MessagesView({
                             {effectiveType === 'audio' && (
                               <audio src={effectiveUrl} controls className="max-w-full h-9" />
                             )}
-                            {effectiveType === 'document' && (
+                            {(effectiveType === 'document' || (effectiveType === 'none' && Boolean(effectiveUrl))) &&
+                              /^(https?:|data:|blob:)/i.test(effectiveUrl) && (
                               <a
                                 href={effectiveUrl}
-                                target="_blank"
-                                rel="noreferrer"
+                                target={effectiveUrl.startsWith('data:') ? undefined : '_blank'}
+                                download={effectiveUrl.startsWith('data:') ? (msg.mediaName || 'document') : undefined}
+                                rel="noopener noreferrer"
                                 className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-100 dark:bg-black/35 border border-slate-200 dark:border-white/10 text-xs font-medium text-blue-600 dark:text-blue-300 hover:underline"
                               >
                                 <FileText className="w-5 h-5 shrink-0" />
-                                <span className="truncate">{msg.mediaName || 'Shared Document'}</span>
+                                <span className="truncate">
+                                  {msg.mediaName ||
+                                    (msg.text.includes('📎 ')
+                                      ? msg.text.split('📎 ').pop()
+                                      : 'Shared Document')}
+                                </span>
                               </a>
                             )}
                           </>
@@ -1410,6 +1579,19 @@ export function MessagesView({
                             )}
                             {!msg.deleted && (
                               <>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyMessage(msg)}
+                                  aria-label="Copy message"
+                                  title={copiedMsgId === msg.id ? 'Copied!' : 'Copy'}
+                                  className={
+                                    copiedMsgId === msg.id
+                                      ? 'text-emerald-500'
+                                      : 'hover:text-slate-900 dark:hover:text-white'
+                                  }
+                                >
+                                  {copiedMsgId === msg.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => setReplyTarget(msg)}
@@ -1627,10 +1809,18 @@ export function MessagesView({
                 <Camera className="w-4 h-4" />
               </button>
 
-              <input
-                type="text"
+              <textarea
+                rows={1}
                 value={text}
                 onChange={(e) => handleTextChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && window.innerWidth >= 768) {
+                    e.preventDefault();
+                    if (text.trim() || mediaUrl) {
+                      void handleSendMessage();
+                    }
+                  }
+                }}
                 placeholder={
                   recording
                     ? `Recording voice note (${recordSeconds}s)...`
@@ -1639,7 +1829,7 @@ export function MessagesView({
                       : 'Type a message...'
                 }
                 maxLength={2000}
-                className="flex-1 px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+                className="flex-1 px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500 resize-none max-h-28 leading-snug"
               />
 
               <button

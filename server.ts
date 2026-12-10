@@ -22,6 +22,13 @@ if (getApps().length === 0) {
   getApp();
 }
 
+process.on('unhandledRejection', (reason) => {
+  console.error('[MA² Server] Unhandled rejection:', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[MA² Server] Uncaught exception:', err);
+});
+
 const PORT = Number(process.env.PORT) || 3000;
 const APP_VERSION = '3.0.0';
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
@@ -939,6 +946,55 @@ async function startServer() {
         const mapped = mapGeminiError(err);
         res.status(mapped.httpStatus).json({ error: mapped.message });
       }
+    },
+  );
+
+  app.get(
+    '/api/webrtc/ice-servers',
+    requireFirebaseUser,
+    (req: AuthenticatedRequest, res: Response): void => {
+      const uid = req.uid || req.ip || 'anon';
+      if (!checkRateLimit(`ice:${uid}`, 60, 5 * 60 * 1000)) {
+        res.status(429).json({ error: 'Too many ICE configuration requests. Please retry shortly.' });
+        return;
+      }
+
+      const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun2.l.google.com:19302' },
+        { urls: 'stun:stun3.l.google.com:19302' },
+        { urls: 'stun:stun4.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' },
+      ];
+
+      const rawTurnUrls = (process.env.TURN_URLS || '').trim();
+      const turnUsername = (process.env.TURN_USERNAME || '').trim();
+      const turnCredential = (process.env.TURN_CREDENTIAL || '').trim();
+      let hasTurn = false;
+
+      if (rawTurnUrls) {
+        const parsedUrls = rawTurnUrls
+          .split(',')
+          .map((u) => u.trim())
+          .filter((u) => /^(turns?|stuns?):/i.test(u));
+
+        if (parsedUrls.length > 0) {
+          const entry: { urls: string[]; username?: string; credential?: string } = {
+            urls: parsedUrls,
+          };
+          if (turnUsername) entry.username = turnUsername;
+          if (turnCredential) entry.credential = turnCredential;
+          iceServers.push(entry);
+          hasTurn = parsedUrls.some((u) => /^turns?:/i.test(u));
+        }
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        iceServers,
+        hasTurn,
+      });
     },
   );
 

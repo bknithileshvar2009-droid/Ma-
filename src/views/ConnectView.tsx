@@ -51,6 +51,7 @@ import {
 } from 'lucide-react';
 import {
   OperationType,
+  auth,
   db,
   formatRelativeTime,
   handleFirestoreError,
@@ -478,6 +479,9 @@ export function ConnectView({
   const peersRef = useRef<Record<string, PeerEntry>>({});
   const handledSignalsRef = useRef<Set<string>>(new Set());
   const autoJoinedCallIdRef = useRef<string | null>(null);
+  const rtcConfigRef = useRef<RTCConfiguration>(RTC_CONFIG);
+  const iceFetchedRef = useRef(false);
+  const hasTurnConfiguredRef = useRef(false);
 
   // Recording refs
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -528,9 +532,37 @@ export function ConnectView({
     }
   }, []);
 
+  const fetchIceServers = useCallback(async (force = false) => {
+    if (iceFetchedRef.current && !force) return rtcConfigRef.current;
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) return rtcConfigRef.current;
+      const resp = await fetch('/api/webrtc/ice-servers', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!resp.ok) return rtcConfigRef.current;
+      const data = (await resp.json()) as {
+        iceServers?: RTCIceServer[];
+        hasTurn?: boolean;
+      };
+      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+        rtcConfigRef.current = {
+          iceServers: data.iceServers,
+          iceCandidatePoolSize: 4,
+        };
+        hasTurnConfiguredRef.current = Boolean(data.hasTurn);
+        iceFetchedRef.current = true;
+      }
+    } catch {
+      // Keep default STUN servers if endpoint is temporarily unavailable
+    }
+    return rtcConfigRef.current;
+  }, []);
+
   useEffect(() => {
     void refreshDevices();
-  }, [refreshDevices]);
+    void fetchIceServers();
+  }, [refreshDevices, fetchIceServers]);
 
   // Keep local <video> attached whenever stream or active view updates
   useEffect(() => {
@@ -1067,6 +1099,8 @@ export function ConnectView({
     const protoSet = new Set<string>();
     const iceStart = performance.now();
 
+    const activeRtcConfig = await fetchIceServers(true);
+
     await new Promise<void>((resolve) => {
       let finished = false;
       let pc: RTCPeerConnection | null = null;
@@ -1087,7 +1121,7 @@ export function ConnectView({
       const timeoutId = window.setTimeout(finish, 4200);
 
       try {
-        pc = new RTCPeerConnection(RTC_CONFIG);
+        pc = new RTCPeerConnection(activeRtcConfig);
         pc.createDataChannel('ma2-diag');
 
         pc.onicecandidate = (ev) => {
@@ -1136,7 +1170,9 @@ export function ConnectView({
     const turnSummary =
       relayCandidates > 0
         ? `TURN Relay Active (${relayCandidates} relay candidate${relayCandidates > 1 ? 's' : ''})`
-        : 'Direct STUN P2P only (no TURN relay server configured in RTC_CONFIG)';
+        : hasTurnConfiguredRef.current
+          ? 'TURN server configured, waiting for relay fallback when direct P2P is blocked'
+          : 'Direct STUN P2P active (add TURN_URLS in Secrets for strict mobile/corporate NATs)';
 
     let verdict: IceDiagResult['verdict'] = 'ready';
     let verdictMessage = 'WebRTC STUN candidates and Firestore signaling are healthy for live calls.';
@@ -1262,7 +1298,7 @@ export function ConnectView({
         return existing;
       }
 
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      const pc = new RTCPeerConnection(rtcConfigRef.current);
       const entry: PeerEntry = {
         pc,
         makingOffer: false,
@@ -1340,7 +1376,12 @@ export function ConnectView({
         if (pc.signalingState === 'closed') return;
         try {
           entry.makingOffer = true;
-          await pc.setLocalDescription();
+          try {
+            await pc.setLocalDescription();
+          } catch {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+          }
           if (pc.localDescription) {
             await sendSignal(callId, peerUid, 'offer', JSON.stringify(pc.localDescription));
           }
@@ -1445,7 +1486,12 @@ export function ConnectView({
               }
 
               if (description.type === 'offer') {
-                await pc.setLocalDescription();
+                try {
+                  await pc.setLocalDescription();
+                } catch {
+                  const answer = await pc.createAnswer();
+                  await pc.setLocalDescription(answer);
+                }
                 if (pc.localDescription) {
                   await sendSignal(
                     activeCallId,
@@ -1499,6 +1545,39 @@ export function ConnectView({
       }
     }
   }, [participants, activeCallId, activeCall, currentUser.uid, ensurePeerConnection]);
+
+  const syncTrackToPeers = useCallback(
+    (kind: 'audio' | 'video', newTrack: MediaStreamTrack, stream: MediaStream) => {
+      Object.values(peersRef.current).forEach(({ pc }) => {
+        if (pc.signalingState === 'closed') return;
+        const sender = pc.getSenders().find((s) => s.track?.kind === kind);
+        if (sender) {
+          void sender.replaceTrack(newTrack).catch(() => {});
+          const transceiver = pc.getTransceivers().find((t) => t.sender === sender);
+          if (
+            transceiver &&
+            (transceiver.direction === 'recvonly' || transceiver.direction === 'inactive')
+          ) {
+            transceiver.direction = 'sendrecv';
+          }
+        } else {
+          const transceivers = pc.getTransceivers();
+          const available = transceivers.find((t) => t.receiver?.track?.kind === kind && !t.sender.track);
+          if (available) {
+            void available.sender.replaceTrack(newTrack).catch(() => {});
+            available.direction = 'sendrecv';
+          } else {
+            try {
+              pc.addTrack(newTrack, stream);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      });
+    },
+    [],
+  );
 
   const acquireLocalMedia = useCallback(
     async (wantVideo: boolean): Promise<{ audio: boolean; video: boolean }> => {
@@ -1554,6 +1633,12 @@ export function ConnectView({
         });
 
         localStreamRef.current = stream;
+        // Immediately attach newly acquired tracks to any already-open peer connections
+        const audioTrack = stream.getAudioTracks()[0];
+        if (audioTrack) syncTrackToPeers('audio', audioTrack, stream);
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack && !screenStreamRef.current) syncTrackToPeers('video', videoTrack, stream);
+
         if (localVideoRef.current) {
           localVideoRef.current.muted = true;
           localVideoRef.current.srcObject = stream;
@@ -1573,6 +1658,8 @@ export function ConnectView({
               video: false,
             });
             localStreamRef.current = audioOnly;
+            const audioTrack = audioOnly.getAudioTracks()[0];
+            if (audioTrack) syncTrackToPeers('audio', audioTrack, audioOnly);
             setMuted(false);
             setCameraOff(true);
             setMediaNotice('Camera unavailable — joined with live voice audio.');
@@ -1595,7 +1682,7 @@ export function ConnectView({
         return { audio: false, video: false };
       }
     },
-    [facingMode, refreshDevices, selectedCamId, selectedMicId],
+    [facingMode, refreshDevices, selectedCamId, selectedMicId, syncTrackToPeers],
   );
 
   const upsertSelfParticipant = async (
@@ -1638,6 +1725,7 @@ export function ConnectView({
     setPreCallCamOpen(false);
     setCreating(true);
     cleanupRtc();
+    await fetchIceServers();
     const callId = makeSafeId('call');
     const now = serverTimestamp();
     const wantVideo = callType !== 'voice';
@@ -1699,6 +1787,7 @@ export function ConnectView({
     async (call: CallSession) => {
       if (activeCallId === call.id) return;
       cleanupRtc();
+      await fetchIceServers();
       const wantVideo = call.callType !== 'voice';
       const mediaResult = await acquireLocalMedia(wantVideo);
       const nextParticipants = Array.from(new Set([...call.participantIds, currentUser.uid])).slice(
@@ -1783,16 +1872,18 @@ export function ConnectView({
 
     autoJoinedCallIdRef.current = initialCallId;
     if (target.hostUid === currentUser.uid || target.participantIds.includes(currentUser.uid)) {
-      if (!localStreamRef.current) {
-        void acquireLocalMedia(target.callType !== 'voice').then((res) =>
-          upsertSelfParticipant(target.id, {
+      void (async () => {
+        await fetchIceServers();
+        if (!localStreamRef.current) {
+          const res = await acquireLocalMedia(target.callType !== 'voice');
+          await upsertSelfParticipant(target.id, {
             muted: !res.audio,
             cameraOff: !res.video,
             screenSharing: false,
-          }).catch(() => {}),
-        );
-      }
-      setActiveCallId(target.id);
+          }).catch(() => {});
+        }
+        setActiveCallId(target.id);
+      })();
     } else {
       void handleJoinCall(target);
     }
@@ -1846,33 +1937,6 @@ export function ConnectView({
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `calls/${call.id}`);
     }
-  };
-
-  const syncTrackToPeers = (kind: 'audio' | 'video', newTrack: MediaStreamTrack, stream: MediaStream) => {
-    Object.values(peersRef.current).forEach(({ pc }) => {
-      if (pc.signalingState === 'closed') return;
-      const sender = pc.getSenders().find((s) => s.track?.kind === kind);
-      if (sender) {
-        void sender.replaceTrack(newTrack).catch(() => {});
-        const transceiver = pc.getTransceivers().find((t) => t.sender === sender);
-        if (transceiver && (transceiver.direction === 'recvonly' || transceiver.direction === 'inactive')) {
-          transceiver.direction = 'sendrecv';
-        }
-      } else {
-        const transceivers = pc.getTransceivers();
-        const available = transceivers.find((t) => t.receiver?.track?.kind === kind && !t.sender.track);
-        if (available) {
-          void available.sender.replaceTrack(newTrack).catch(() => {});
-          available.direction = 'sendrecv';
-        } else {
-          try {
-            pc.addTrack(newTrack, stream);
-          } catch {
-            // ignore
-          }
-        }
-      }
-    });
   };
 
   const toggleSelfMic = async () => {
