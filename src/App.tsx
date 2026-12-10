@@ -61,6 +61,7 @@ import type {
 } from './types/ma2';
 import { AmbientBackdrop } from './components/AmbientBackdrop';
 import { AppShell } from './components/AppShell';
+import { ChatAppShell } from './components/ChatAppShell';
 import { AuthGate } from './components/AuthGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -1031,28 +1032,87 @@ function Ma2App() {
       ) : (
         <div className="min-h-screen relative">
           <AmbientBackdrop />
-          <AppShell
-            profile={profile}
-            isAdmin={isAdmin}
-            activeTab={activeTab}
-            onSelectTab={(tab) => {
-              if (tab === 'admin' && !isAdmin) return;
-              if (tab !== 'connect') setLastNonConnectTab(tab);
-              setActiveTab(tab);
-            }}
-            unreadNotifications={unreadNotifications}
-            unreadMessages={unreadMessages}
-            pendingApprovalsCount={pendingApprovalsCount}
-            settings={settings}
-            incomingCall={incomingCall}
-            onJoinCall={(callId) => {
-              setPendingCallId(callId);
-              setActiveTab('connect');
-            }}
-            onDismissCall={(callId) => {
-              setDismissedCallIds((prev) => (prev.includes(callId) ? prev : [...prev, callId]));
-            }}
-          >
+          {['messages', 'connect', 'stories', 'settings'].includes(activeTab) ? (
+            <ChatAppShell
+              currentUser={profile}
+              activeTab={activeTab}
+              onSelectTab={(tab) => {
+                if (tab !== 'connect') setLastNonConnectTab(tab);
+                setActiveTab(tab);
+              }}
+              unreadMessages={unreadMessages}
+              incomingCall={incomingCall}
+              onJoinCall={(callId) => {
+                setPendingCallId(callId);
+                setActiveTab('connect');
+              }}
+              onDismissCall={(callId) => {
+                setDismissedCallIds((prev) => (prev.includes(callId) ? prev : [...prev, callId]));
+              }}
+            >
+              {activeTab === 'stories' && (
+                <StoriesView
+                  currentUser={profile}
+                  isAdmin={isAdmin}
+                  friends={friends}
+                  stories={stories}
+                  settings={settings}
+                />
+              )}
+
+              {activeTab === 'messages' && (
+                <MessagesView
+                  currentUser={profile}
+                  friends={friends}
+                  conversations={conversations}
+                  notifications={notifications}
+                  activeConversationId={activeConversationId}
+                  onSelectConversation={setActiveConversationId}
+                  onStartCall={handleStartCallShortcut}
+                />
+              )}
+
+              {(activeTab === 'connect' || liveCallId !== null) && (
+                <ConnectView
+                  currentUser={profile}
+                  isAdmin={isAdmin}
+                  friends={friends}
+                  calls={calls}
+                  initialCallId={pendingCallId}
+                  onClearInitialCallId={() => setPendingCallId(null)}
+                  isFloatingPip={activeTab !== 'connect'}
+                  onActiveCallChange={setLiveCallId}
+                  onMinimizeToPip={() => setActiveTab(lastNonConnectTab)}
+                  onOpenConnect={() => setActiveTab('connect')}
+                  onOpenArchive={() => setActiveTab('archive')}
+                />
+              )}
+
+              {activeTab === 'settings' && <SettingsView profile={profile} />}
+            </ChatAppShell>
+          ) : (
+            <AppShell
+              profile={profile}
+              isAdmin={isAdmin}
+              activeTab={activeTab}
+              onSelectTab={(tab) => {
+                if (tab === 'admin' && !isAdmin) return;
+                if (tab !== 'connect') setLastNonConnectTab(tab);
+                setActiveTab(tab);
+              }}
+              unreadNotifications={unreadNotifications}
+              unreadMessages={unreadMessages}
+              pendingApprovalsCount={pendingApprovalsCount}
+              settings={settings}
+              incomingCall={incomingCall}
+              onJoinCall={(callId) => {
+                setPendingCallId(callId);
+                setActiveTab('connect');
+              }}
+              onDismissCall={(callId) => {
+                setDismissedCallIds((prev) => (prev.includes(callId) ? prev : [...prev, callId]));
+              }}
+            >
             {activeTab === 'universe' && (
               <UniverseView
                 currentUser={profile}
@@ -1345,6 +1405,7 @@ function Ma2App() {
               />
             )}
           </AppShell>
+          )}
         </div>
       )}
     </PersonalizationProvider>
