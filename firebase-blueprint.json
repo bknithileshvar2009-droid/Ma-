@@ -1,0 +1,564 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator directory keyed by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedBy", "createdAt"]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Unique lowercase username reservation mapped to owner UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-z0-9_]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "Profile": {
+      "title": "Profile",
+      "description": "Member public-to-circle profile without PII, with V2 personalization and block controls.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-z0-9_]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "bio": { "type": "string", "maxLength": 300 },
+        "avatarUrl": { "type": "string", "maxLength": 350000 },
+        "coverUrl": { "type": "string", "maxLength": 450000 },
+        "role": { "type": "string", "enum": ["member", "admin"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "suspended"] },
+        "inviteCode": { "type": "string", "maxLength": 32 },
+        "profileVisibility": { "type": "string", "enum": ["circle", "minimal"] },
+        "isOnline": { "type": "boolean" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "sessionRevokedBefore": { "type": "string", "format": "date-time" },
+        "notifyMessages": { "type": "boolean" },
+        "notifyAnnouncements": { "type": "boolean" },
+        "notifyEvents": { "type": "boolean" },
+        "notifyComments": { "type": "boolean" },
+        "themePreference": { "type": "string", "enum": ["dark", "light"] },
+        "accentColor": { "type": "string", "enum": ["sapphire", "violet", "silver", "emerald"] },
+        "wallpaper": { "type": "string", "enum": ["nebula", "aurora", "grid", "minimal"] },
+        "animationIntensity": { "type": "string", "enum": ["full", "subtle", "reduced"] },
+        "customCursor": { "type": "boolean" },
+        "customBadge": { "type": "string", "maxLength": 40 },
+        "hiddenWidgets": { "type": "array" },
+        "blockedUids": { "type": "array" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "role", "status", "inviteCode", "profileVisibility", "isOnline", "createdAt", "updatedAt"]
+    },
+    "PrivateAccountInfo": {
+      "title": "PrivateAccountInfo",
+      "description": "Isolated PII record for a member.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Membership": {
+      "title": "Membership",
+      "description": "Server-validated membership approval state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "suspended"] },
+        "role": { "type": "string", "enum": ["member", "admin"] },
+        "inviteCode": { "type": "string", "maxLength": 32 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "status", "role", "inviteCode", "createdAt", "updatedAt"]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Revocable admin-issued invitation code.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^[A-Z0-9_-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 120 },
+        "intendedEmail": { "type": "string", "maxLength": 160 },
+        "maxUses": { "type": "number" },
+        "usesCount": { "type": "number" },
+        "revoked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "createdBy", "note", "intendedEmail", "maxUses", "usesCount", "revoked", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct or group conversation room with V2 group admin, avatar, and pinning.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["direct", "group"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "avatarUrl": { "type": "string", "maxLength": 350000 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participantIds": { "type": "array" },
+        "adminIds": { "type": "array" },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "pinnedMessageText": { "type": "string", "maxLength": 400 },
+        "lastMessageText": { "type": "string", "maxLength": 400 },
+        "lastMessageSenderId": { "type": "string", "maxLength": 128 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "title", "createdBy", "participantIds", "createdAt", "updatedAt"]
+    },
+    "ConversationMember": {
+      "title": "ConversationMember",
+      "description": "Participant state including typing and read receipts.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "isTyping": { "type": "boolean" },
+        "typingAt": { "type": "string", "format": "date-time" },
+        "lastReadAt": { "type": "string", "format": "date-time" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "isTyping", "joinedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Real-time chat message supporting text, image, video, voice audio, reactions, forwarding, and editing.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video", "audio"] },
+        "mediaUrl": { "type": "string", "maxLength": 650000 },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToPreview": { "type": "string", "maxLength": 200 },
+        "replyToSender": { "type": "string", "maxLength": 64 },
+        "forwardedFrom": { "type": "string", "maxLength": 64 },
+        "reactions": { "type": "object" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "senderId", "senderName", "text", "deleted", "createdAt", "updatedAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Friendship Space & Private Gallery post (photos, videos, status updates, memories).",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "authorUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "caption": { "type": "string", "maxLength": 1500 },
+        "mediaType": { "type": "string", "enum": ["image", "video", "status"] },
+        "mediaUrl": { "type": "string", "maxLength": 650000 },
+        "postKind": { "type": "string", "enum": ["memory", "status", "media"] },
+        "pinned": { "type": "boolean" },
+        "reactions": { "type": "object" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "likesCount": { "type": "number" },
+        "commentsCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorUsername", "caption", "mediaType", "mediaUrl", "likesCount", "commentsCount", "createdAt", "updatedAt"]
+    },
+    "MediaItem": {
+      "title": "MediaItem",
+      "description": "Media asset index entry linked to a post.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "url": { "type": "string", "minLength": 1, "maxLength": 650000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "postId", "mediaType", "url", "createdAt"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Comment on a gallery/feed post or announcement.",
+      "type": "object",
+      "properties": {
+        "targetType": { "type": "string", "enum": ["post", "announcement"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetType", "targetId", "authorId", "authorName", "text", "createdAt"]
+    },
+    "Like": {
+      "title": "Like",
+      "description": "Single-user like marker on a post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "userId", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Admin notice or pinned circle announcement.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "pinned": { "type": "boolean" },
+        "allowComments": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "title", "body", "pinned", "allowComments", "createdAt", "updatedAt"]
+    },
+    "CircleEvent": {
+      "title": "CircleEvent",
+      "description": "Shared private calendar event.",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "location": { "type": "string", "maxLength": 160 },
+        "eventDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "eventTime": { "type": "string", "maxLength": 16 },
+        "reminderNote": { "type": "string", "maxLength": 200 },
+        "attendeeIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorId", "creatorName", "title", "description", "location", "eventDate", "attendeeIds", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Targeted user notification.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["message", "announcement", "event", "comment", "approval", "admin", "login", "story", "game", "study", "poll"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "linkTab": { "type": "string", "maxLength": 40 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "senderUid", "type", "title", "body", "read", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Member-submitted content moderation report.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "targetType": { "type": "string", "enum": ["post", "comment", "message", "member", "story", "room"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "reporterName", "targetType", "targetId", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global circle settings controlled by Admin.",
+      "type": "object",
+      "properties": {
+        "circleName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "tagline": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "allowMemberPosts": { "type": "boolean" },
+        "allowMemberEvents": { "type": "boolean" },
+        "requireStrictInviteEmailMatch": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "allowStoryUploads": { "type": "boolean" },
+        "allowRoomsCreation": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["circleName", "tagline", "allowMemberPosts", "allowMemberEvents", "requireStrictInviteEmailMatch", "updatedAt"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "24-hour ephemeral friend story with privacy and viewer tracking.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorAvatar": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "mediaUrl": { "type": "string" },
+        "caption": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["circle", "close"] },
+        "allowedUids": { "type": "array" },
+        "viewsCount": { "type": "number" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorUsername", "mediaType", "mediaUrl", "visibility", "viewsCount", "expiresAt", "createdAt"]
+    },
+    "StoryView": {
+      "title": "StoryView",
+      "description": "Viewer tracking record for a 24h story.",
+      "type": "object",
+      "properties": {
+        "storyId": { "type": "string" },
+        "uid": { "type": "string" },
+        "viewerName": { "type": "string" },
+        "viewerAvatar": { "type": "string" },
+        "viewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storyId", "uid", "viewerName", "viewedAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Topic or private friend room with creator member and permission management.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "category": { "type": "string", "enum": ["general", "study", "entertainment", "gaming", "memories", "private"] },
+        "description": { "type": "string" },
+        "isPrivate": { "type": "boolean" },
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "adminIds": { "type": "array" },
+        "memberIds": { "type": "array" },
+        "allowMemberPosts": { "type": "boolean" },
+        "pinnedMessageText": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "isPrivate", "creatorId", "creatorName", "adminIds", "memberIds", "allowMemberPosts", "createdAt", "updatedAt"]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "Message inside an MA² room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["none", "image", "audio"] },
+        "mediaUrl": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "reactions": { "type": "object" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "senderId", "senderName", "text", "deleted", "createdAt", "updatedAt"]
+    },
+    "Poll": {
+      "title": "Poll",
+      "description": "Circle voting poll supporting standard and anonymous voting.",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "question": { "type": "string" },
+        "options": { "type": "array" },
+        "optionCounts": { "type": "array" },
+        "anonymous": { "type": "boolean" },
+        "closed": { "type": "boolean" },
+        "totalVotes": { "type": "number" },
+        "closesAt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorId", "creatorName", "question", "options", "optionCounts", "anonymous", "closed", "totalVotes", "createdAt", "updatedAt"]
+    },
+    "PollVote": {
+      "title": "PollVote",
+      "description": "Single-user vote record on a poll.",
+      "type": "object",
+      "properties": {
+        "pollId": { "type": "string" },
+        "uid": { "type": "string" },
+        "voterName": { "type": "string" },
+        "optionIndex": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pollId", "uid", "optionIndex", "createdAt"]
+    },
+    "GameScore": {
+      "title": "GameScore",
+      "description": "Weekly Gaming Zone score entry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "username": { "type": "string" },
+        "gameType": { "type": "string", "enum": ["tictactoe", "quiz", "word", "number", "daily"] },
+        "score": { "type": "number" },
+        "weekKey": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "username", "gameType", "score", "weekKey", "createdAt"]
+    },
+    "GameMatch": {
+      "title": "GameMatch",
+      "description": "Real-time multiplayer Tic-Tac-Toe competition.",
+      "type": "object",
+      "properties": {
+        "gameType": { "type": "string", "enum": ["tictactoe"] },
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "guestUid": { "type": "string" },
+        "guestName": { "type": "string" },
+        "board": { "type": "array" },
+        "turnUid": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "active", "finished"] },
+        "winnerUid": { "type": "string" },
+        "isDraw": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["gameType", "hostUid", "hostName", "board", "turnUid", "status", "isDraw", "createdAt", "updatedAt"]
+    },
+    "StudyScheduleSlot": {
+      "title": "StudyScheduleSlot",
+      "description": "Shared Study Zone timetable block.",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "subject": { "type": "string" },
+        "dayOfWeek": { "type": "string" },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "roomNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorId", "creatorName", "subject", "dayOfWeek", "startTime", "endTime", "createdAt", "updatedAt"]
+    },
+    "StudyGoal": {
+      "title": "StudyGoal",
+      "description": "Daily study goal and subject task progress.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "subject": { "type": "string" },
+        "title": { "type": "string" },
+        "targetMinutes": { "type": "number" },
+        "completedMinutes": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "dateKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "subject", "title", "targetMinutes", "completedMinutes", "completed", "dateKey", "createdAt", "updatedAt"]
+    },
+    "StudySession": {
+      "title": "StudySession",
+      "description": "Logged focus study session for streaks and group productivity.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "subject": { "type": "string" },
+        "minutes": { "type": "number" },
+        "dateKey": { "type": "string" },
+        "sharedGroup": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "subject", "minutes", "dateKey", "sharedGroup", "createdAt"]
+    },
+    "LoginLog": {
+      "title": "LoginLog",
+      "description": "Member sign-in activity record for security visibility.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "username": { "type": "string" },
+        "deviceInfo": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "username", "deviceInfo", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Administrator security & moderation audit trail.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "action": { "type": "string" },
+        "target": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorName", "action", "target", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Trusted admin lookup table." },
+    "/usernames/{username}": { "schema": { "$ref": "#/entities/UsernameClaim" }, "description": "Unique lowercase username reservation." },
+    "/profiles/{uid}": { "schema": { "$ref": "#/entities/Profile" }, "description": "Circle member profiles without PII." },
+    "/profiles/{uid}/private/{docId}": { "schema": { "$ref": "#/entities/PrivateAccountInfo" }, "description": "Isolated PII document." },
+    "/memberships/{uid}": { "schema": { "$ref": "#/entities/Membership" }, "description": "Membership approval status and role records." },
+    "/invitations/{code}": { "schema": { "$ref": "#/entities/Invitation" }, "description": "Admin-generated revocable invitation codes." },
+    "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "Private direct and group conversations." },
+    "/conversations/{conversationId}/members/{uid}": { "schema": { "$ref": "#/entities/ConversationMember" }, "description": "Participant typing and read-receipt state." },
+    "/conversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/Message" }, "description": "Messages belonging to a conversation." },
+    "/posts/{postId}": { "schema": { "$ref": "#/entities/Post" }, "description": "Friendship Space & Private Gallery posts." },
+    "/posts/{postId}/comments/{commentId}": { "schema": { "$ref": "#/entities/Comment" }, "description": "Comments on a post." },
+    "/posts/{postId}/likes/{uid}": { "schema": { "$ref": "#/entities/Like" }, "description": "User like markers on a post." },
+    "/media/{mediaId}": { "schema": { "$ref": "#/entities/MediaItem" }, "description": "Media index records." },
+    "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Circle announcements published by admins." },
+    "/announcements/{announcementId}/comments/{commentId}": { "schema": { "$ref": "#/entities/Comment" }, "description": "Comments on announcements." },
+    "/events/{eventId}": { "schema": { "$ref": "#/entities/CircleEvent" }, "description": "Shared circle events calendar." },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Targeted user notifications." },
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "Member-submitted content reports for admin review." },
+    "/settings/{settingId}": { "schema": { "$ref": "#/entities/PlatformSettings" }, "description": "Platform configuration controlled by admins." },
+    "/stories/{storyId}": { "schema": { "$ref": "#/entities/Story" }, "description": "24-hour friend stories." },
+    "/stories/{storyId}/views/{uid}": { "schema": { "$ref": "#/entities/StoryView" }, "description": "Story viewer records." },
+    "/rooms/{roomId}": { "schema": { "$ref": "#/entities/Room" }, "description": "Topic and private rooms." },
+    "/rooms/{roomId}/messages/{messageId}": { "schema": { "$ref": "#/entities/RoomMessage" }, "description": "Messages inside an MA² room." },
+    "/polls/{pollId}": { "schema": { "$ref": "#/entities/Poll" }, "description": "Circle polls." },
+    "/polls/{pollId}/votes/{uid}": { "schema": { "$ref": "#/entities/PollVote" }, "description": "User votes on a poll." },
+    "/game_scores/{scoreId}": { "schema": { "$ref": "#/entities/GameScore" }, "description": "Gaming Zone leaderboard scores." },
+    "/game_matches/{matchId}": { "schema": { "$ref": "#/entities/GameMatch" }, "description": "Live multiplayer Tic-Tac-Toe matches." },
+    "/study_schedule/{slotId}": { "schema": { "$ref": "#/entities/StudyScheduleSlot" }, "description": "Shared study timetable slots." },
+    "/study_goals/{goalId}": { "schema": { "$ref": "#/entities/StudyGoal" }, "description": "Member daily study goals." },
+    "/study_sessions/{sessionId}": { "schema": { "$ref": "#/entities/StudySession" }, "description": "Focus study session logs." },
+    "/login_logs/{logId}": { "schema": { "$ref": "#/entities/LoginLog" }, "description": "Member login activity stream." },
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Admin security audit trail." }
+  }
+}

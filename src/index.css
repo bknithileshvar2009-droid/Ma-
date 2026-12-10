@@ -1,0 +1,165 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+:root {
+  --ma2-accent: #2563eb;
+  --ma2-accent-2: #8b5cf6;
+  --ma2-accent-glow: rgba(37, 99, 235, 0.35);
+}
+
+@layer base {
+  html {
+    background-color: #f8fafc;
+    color: #0f172a;
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    color-scheme: light;
+  }
+
+  html.dark {
+    background-color: #05070d;
+    color: #f1f5f9;
+    color-scheme: dark;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: #f8fafc;
+    overflow-x: hidden;
+  }
+
+  html.dark body {
+    background-color: #05070d;
+  }
+}
+
+.balance-text {
+  text-wrap: balance;
+}
+
+.ma2-glass {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(241, 245, 249, 0.84) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  box-shadow:
+    0 18px 40px -24px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.dark .ma2-glass {
+  background: linear-gradient(155deg, rgba(16, 23, 42, 0.78) 0%, rgba(8, 12, 23, 0.88) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  box-shadow:
+    0 20px 50px -24px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.ma2-input {
+  background-color: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+}
+
+.dark .ma2-input {
+  background-color: rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #f1f5f9;
+}
+
+.ma2-metallic-text {
+  background: linear-gradient(135deg, #1e293b 0%, #334155 45%, #2563eb 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dark .ma2-metallic-text {
+  background: linear-gradient(135deg, #ffffff 0%, #cbd5e1 45%, #93c5fd 78%, #c4b5fd 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.ma2-neon-ring {
+  box-shadow:
+    0 0 0 1px rgba(59, 130, 246, 0.35),
+    0 0 28px -8px var(--ma2-accent-glow),
+    0 0 48px -18px rgba(139, 92, 246, 0.35);
+}
+
+.ma2-3d-tilt {
+  transform-style: preserve-3d;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.35s ease;
+}
+
+.ma2-3d-tilt:hover {
+  transform: perspective(900px) rotateX(4deg) rotateY(-5deg) scale(1.03);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ma2-float,
+  .ma2-spin-slow,
+  .ma2-fade-in {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+.ma2-reduced-motion *,
+.ma2-reduced-motion *::before,
+.ma2-reduced-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+@keyframes ma2Float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
+@keyframes ma2SpinSlow {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ma2FadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ma2-float {
+  animation: ma2Float 6s ease-in-out infinite;
+}
+
+.ma2-spin-slow {
+  animation: ma2SpinSlow 16s linear infinite;
+}
+
+.ma2-fade-in {
+  animation: ma2FadeIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}

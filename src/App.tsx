@@ -1,0 +1,825 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { User, onAuthStateChanged, signOut } from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  OperationType,
+  auth,
+  db,
+  handleFirestoreError,
+  makeSafeId,
+  toMillis,
+} from './lib/firebase';
+import { PersonalizationProvider } from './lib/personalization';
+import type {
+  Announcement,
+  AppNotification,
+  AuditLog,
+  CircleEvent,
+  CirclePoll,
+  CircleRoom,
+  ContentReport,
+  Conversation,
+  GalleryPost,
+  GameMatch,
+  GameScore,
+  Invitation,
+  LoginLog,
+  NavSection,
+  PlatformSettings,
+  Profile,
+  StoryItem,
+  StudyGoal,
+  StudyScheduleSlot,
+  StudySession,
+} from './types/ma2';
+import { AmbientBackdrop } from './components/AmbientBackdrop';
+import { AppShell } from './components/AppShell';
+import { AuthGate } from './components/AuthGate';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { WelcomeSplash } from './components/WelcomeSplash';
+import { AdminView } from './views/AdminView';
+import { AnnouncementsView } from './views/AnnouncementsView';
+import { AssistantView } from './views/AssistantView';
+import { EventsView } from './views/EventsView';
+import { FeedView } from './views/FeedView';
+import { FriendsView } from './views/FriendsView';
+import { GalleryView } from './views/GalleryView';
+import { GamesView } from './views/GamesView';
+import { HomeView } from './views/HomeView';
+import { LiveActivityView } from './views/LiveActivityView';
+import { MessagesView } from './views/MessagesView';
+import { NotificationsView } from './views/NotificationsView';
+import { ProfileView } from './views/ProfileView';
+import { RoomsView } from './views/RoomsView';
+import { SettingsView } from './views/SettingsView';
+import { StoriesView } from './views/StoriesView';
+import { StudyView } from './views/StudyView';
+
+function Ma2App() {
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [hasAdminDoc, setHasAdminDoc] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<NavSection>('feed');
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+
+  // V1 Live synced collections
+  const [friends, setFriends] = useState<Profile[]>([]);
+  const [allProfiles, setAllProfiles] = useState<Profile[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [posts, setPosts] = useState<GalleryPost[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [events, setEvents] = useState<CircleEvent[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [reports, setReports] = useState<ContentReport[]>([]);
+  const [settings, setSettings] = useState<PlatformSettings | null>(null);
+
+  // V2 Live synced collections
+  const [stories, setStories] = useState<StoryItem[]>([]);
+  const [rooms, setRooms] = useState<CircleRoom[]>([]);
+  const [polls, setPolls] = useState<CirclePoll[]>([]);
+  const [gameScores, setGameScores] = useState<GameScore[]>([]);
+  const [gameMatches, setGameMatches] = useState<GameMatch[]>([]);
+  const [studySchedule, setStudySchedule] = useState<StudyScheduleSlot[]>([]);
+  const [studyGoals, setStudyGoals] = useState<StudyGoal[]>([]);
+  const [studySessions, setStudySessions] = useState<StudySession[]>([]);
+  const [loginLogs, setLoginLogs] = useState<LoginLog[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+
+  const seenNotifIdsRef = useRef<Set<string> | null>(null);
+
+  // 1. Auth readiness gate
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthLoading(false);
+      if (!user) {
+        setProfile(null);
+        setHasAdminDoc(false);
+        seenNotifIdsRef.current = null;
+      }
+    });
+    return unsub;
+  }, []);
+
+  // 2. Own profile + admin marker subscription + session revocation enforcement + settings check
+  useEffect(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified) {
+      setProfile(null);
+      setProfileLoading(false);
+      return;
+    }
+
+    setProfileLoading(true);
+    const profilePath = `profiles/${firebaseUser.uid}`;
+    const unsubProfile = onSnapshot(
+      doc(db, 'profiles', firebaseUser.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Profile;
+          // Enforce "Log out from all devices"
+          const revokedAt = toMillis(data.sessionRevokedBefore);
+          const signInAt = firebaseUser.metadata.lastSignInTime
+            ? new Date(firebaseUser.metadata.lastSignInTime).getTime()
+            : 0;
+          if (revokedAt > 0 && signInAt > 0 && revokedAt > signInAt + 2000) {
+            void signOut(auth);
+            return;
+          }
+          setProfile(data);
+        } else {
+          setProfile(null);
+        }
+        setProfileLoading(false);
+      },
+      (err) => {
+        setProfileLoading(false);
+        handleFirestoreError(err, OperationType.GET, profilePath);
+      },
+    );
+
+    const unsubAdmin = onSnapshot(
+      doc(db, 'admins', firebaseUser.uid),
+      (snap) => {
+        setHasAdminDoc(snap.exists());
+      },
+      () => setHasAdminDoc(false),
+    );
+
+    const unsubSettings = onSnapshot(
+      doc(db, 'settings', 'platform'),
+      (snap) => {
+        if (snap.exists()) setSettings(snap.data() as PlatformSettings);
+      },
+      () => {},
+    );
+
+    return () => {
+      unsubProfile();
+      unsubAdmin();
+      unsubSettings();
+    };
+  }, [firebaseUser]);
+
+  const isBootstrappedAdmin =
+    Boolean(firebaseUser?.emailVerified) &&
+    firebaseUser?.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+  const isAdmin = Boolean(
+    profile && (profile.role === 'admin' || hasAdminDoc || isBootstrappedAdmin),
+  );
+  const maintenanceBlocked = Boolean(
+    settings?.maintenanceMode &&
+      firebaseUser?.emailVerified &&
+      !isBootstrappedAdmin &&
+      !profileLoading &&
+      !isAdmin,
+  );
+  const isApproved = Boolean(
+    firebaseUser?.emailVerified &&
+      profile &&
+      (profile.status === 'approved' || isAdmin) &&
+      !maintenanceBlocked,
+  );
+
+  // 3. Online/offline presence + once-per-session login log & notification
+  useEffect(() => {
+    if (!isApproved || !profile) return;
+    const ref = doc(db, 'profiles', profile.uid);
+
+    const setOnline = (online: boolean) => {
+      void updateDoc(ref, {
+        isOnline: online,
+        lastActiveAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    };
+
+    setOnline(true);
+
+    // Record login activity + alert notification once per browser session
+    const sessionKey = `ma2_login_logged_${profile.uid}`;
+    let alreadyLogged = false;
+    try {
+      alreadyLogged = sessionStorage.getItem(sessionKey) === '1';
+      if (!alreadyLogged) {
+        sessionStorage.setItem(sessionKey, '1');
+      }
+    } catch {
+      alreadyLogged = true;
+    }
+
+    if (!alreadyLogged) {
+      const deviceInfo =
+        typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 190) : 'Web Browser';
+      void addDoc(collection(db, 'login_logs'), {
+        uid: profile.uid,
+        displayName: profile.displayName,
+        username: profile.username,
+        deviceInfo,
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+
+      void addDoc(collection(db, 'notifications'), {
+        recipientUid: profile.uid,
+        senderUid: profile.uid,
+        type: 'login',
+        title: 'New Sign-In Detected',
+        body: 'An active session started for your MA² account on this device.',
+        linkTab: 'settings',
+        read: false,
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+
+    const handleVisibility = () => {
+      setOnline(document.visibilityState === 'visible');
+    };
+    const handleUnload = () => {
+      setOnline(false);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('beforeunload', handleUnload);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('beforeunload', handleUnload);
+      setOnline(false);
+    };
+  }, [isApproved, profile?.uid]);
+
+  // 4. Core real-time circle subscriptions (only active once approved & not in maintenance lock)
+  useEffect(() => {
+    if (!isApproved || !profile) return;
+
+    const unsubs: (() => void)[] = [];
+
+    // Approved friends directory
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'profiles'), where('status', '==', 'approved'), limit(100)),
+        (snap) => {
+          setFriends(snap.docs.map((d) => d.data() as Profile));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'profiles'),
+      ),
+    );
+
+    // Conversations where user is a participant
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'conversations'),
+          where('participantIds', 'array-contains', profile.uid),
+          limit(50),
+        ),
+        (snap) => {
+          setConversations(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Conversation, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'conversations'),
+      ),
+    );
+
+    // Friendship Space & Media Gallery posts
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(80)),
+        (snap) => {
+          setPosts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GalleryPost, 'id'>) })));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'posts'),
+      ),
+    );
+
+    // Announcements
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(40)),
+        (snap) => {
+          setAnnouncements(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Announcement, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'announcements'),
+      ),
+    );
+
+    // Events
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'events'), orderBy('eventDate', 'asc'), limit(60)),
+        (snap) => {
+          setEvents(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CircleEvent, 'id'>) })));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'events'),
+      ),
+    );
+
+    // Notifications targeted to current user + browser notification alerts
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'notifications'), where('recipientUid', '==', profile.uid), limit(80)),
+        (snap) => {
+          const items = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) }))
+            .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+
+          if (seenNotifIdsRef.current === null) {
+            seenNotifIdsRef.current = new Set(items.map((n) => n.id));
+          } else {
+            const newlyArrived = items.filter(
+              (n) => !n.read && !seenNotifIdsRef.current?.has(n.id),
+            );
+            for (const n of items) {
+              seenNotifIdsRef.current.add(n.id);
+            }
+            if (
+              newlyArrived.length > 0 &&
+              typeof Notification !== 'undefined' &&
+              Notification.permission === 'granted'
+            ) {
+              const latest = newlyArrived[0];
+              try {
+                new Notification(latest.title, {
+                  body: latest.body,
+                  icon: '/pwa-192x192.png',
+                });
+              } catch {
+                // Ignore browser environments that disallow direct Notification constructor
+              }
+            }
+          }
+
+          setNotifications(items);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'notifications'),
+      ),
+    );
+
+    // V2: Stories (24h window filtered in view)
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(60)),
+        (snap) => {
+          setStories(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StoryItem, 'id'>) })));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'stories'),
+      ),
+    );
+
+    // V2: Rooms
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'rooms'), orderBy('createdAt', 'desc'), limit(40)),
+        (snap) => {
+          setRooms(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CircleRoom, 'id'>) })));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'rooms'),
+      ),
+    );
+
+    // V2: Polls
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'polls'), orderBy('createdAt', 'desc'), limit(40)),
+        (snap) => {
+          setPolls(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CirclePoll, 'id'>) })));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'polls'),
+      ),
+    );
+
+    // V2: Mini-Games scores & live multiplayer matches
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'game_scores'), orderBy('createdAt', 'desc'), limit(100)),
+        (snap) => {
+          setGameScores(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GameScore, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'game_scores'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'game_matches'), orderBy('updatedAt', 'desc'), limit(25)),
+        (snap) => {
+          setGameMatches(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GameMatch, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'game_matches'),
+      ),
+    );
+
+    // V2: Study Hub schedule, goals & sessions
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'study_schedule'), limit(60)),
+        (snap) => {
+          setStudySchedule(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudyScheduleSlot, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'study_schedule'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'study_goals'), limit(100)),
+        (snap) => {
+          setStudyGoals(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudyGoal, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'study_goals'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'study_sessions'), orderBy('createdAt', 'desc'), limit(100)),
+        (snap) => {
+          setStudySessions(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudySession, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'study_sessions'),
+      ),
+    );
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [isApproved, profile?.uid]);
+
+  // 5. Admin-only real-time subscriptions
+  useEffect(() => {
+    if (!isApproved || !isAdmin) {
+      setAllProfiles([]);
+      setInvitations([]);
+      setReports([]);
+      setLoginLogs([]);
+      setAuditLogs([]);
+      return;
+    }
+
+    const unsubs: (() => void)[] = [];
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'profiles'), limit(150)),
+        (snap) => setAllProfiles(snap.docs.map((d) => d.data() as Profile)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'profiles'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'invitations'), limit(100)),
+        (snap) => setInvitations(snap.docs.map((d) => d.data() as Invitation)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'invitations'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'reports'), limit(100)),
+        (snap) =>
+          setReports(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ContentReport, 'id'>) })),
+          ),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'reports'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'login_logs'), orderBy('createdAt', 'desc'), limit(60)),
+        (snap) =>
+          setLoginLogs(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LoginLog, 'id'>) })),
+          ),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'login_logs'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(60)),
+        (snap) =>
+          setAuditLogs(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) })),
+          ),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'audit_logs'),
+      ),
+    );
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [isApproved, isAdmin]);
+
+  const unreadNotifications = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications],
+  );
+  const unreadMessages = useMemo(
+    () => notifications.filter((n) => !n.read && n.type === 'message').length,
+    [notifications],
+  );
+  const pendingApprovalsCount = useMemo(
+    () => allProfiles.filter((p) => p.status === 'pending').length,
+    [allProfiles],
+  );
+
+  const handleStartDirectChat = async (friend: Profile) => {
+    if (!profile) return;
+    const existing = conversations.find(
+      (c) =>
+        c.type === 'direct' &&
+        c.participantIds.length === 2 &&
+        c.participantIds.includes(profile.uid) &&
+        c.participantIds.includes(friend.uid),
+    );
+    if (existing) {
+      setActiveConversationId(existing.id);
+      setActiveTab('messages');
+      return;
+    }
+
+    const convId = makeSafeId('conv');
+    const now = serverTimestamp();
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'conversations', convId), {
+      type: 'direct',
+      title: friend.displayName,
+      createdBy: profile.uid,
+      participantIds: [profile.uid, friend.uid],
+      adminIds: [profile.uid],
+      lastMessageText: '',
+      lastMessageSenderId: '',
+      lastMessageAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+    batch.set(doc(db, 'conversations', convId, 'members', profile.uid), {
+      uid: profile.uid,
+      displayName: profile.displayName,
+      isTyping: false,
+      typingAt: now,
+      lastReadAt: now,
+      joinedAt: now,
+    });
+    batch.set(doc(db, 'conversations', convId, 'members', friend.uid), {
+      uid: friend.uid,
+      displayName: friend.displayName,
+      isTyping: false,
+      typingAt: now,
+      lastReadAt: now,
+      joinedAt: now,
+    });
+
+    try {
+      await batch.commit();
+      setActiveConversationId(convId);
+      setActiveTab('messages');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `conversations/${convId}`);
+    }
+  };
+
+  return (
+    <PersonalizationProvider profile={profile}>
+      <WelcomeSplash />
+      <OfflineIndicator />
+      {!isApproved || !profile ? (
+        <div className="min-h-screen relative">
+          <AmbientBackdrop />
+          <AuthGate
+            firebaseUser={firebaseUser}
+            profile={profile}
+            authLoading={authLoading}
+            profileLoading={profileLoading}
+            settings={settings}
+            maintenanceBlocked={maintenanceBlocked}
+            onProfileCreated={() => setActiveTab('feed')}
+          />
+        </div>
+      ) : (
+        <div className="min-h-screen relative">
+          <AmbientBackdrop />
+          <AppShell
+            profile={profile}
+            isAdmin={isAdmin}
+            activeTab={activeTab}
+            onSelectTab={(tab) => {
+              if (tab === 'admin' && !isAdmin) return;
+              setActiveTab(tab);
+            }}
+            unreadNotifications={unreadNotifications}
+            unreadMessages={unreadMessages}
+            pendingApprovalsCount={pendingApprovalsCount}
+          >
+            {activeTab === 'home' && (
+              <HomeView
+                profile={profile}
+                settings={settings}
+                approvedCount={friends.length}
+                onlineCount={friends.filter((f) => f.isOnline).length}
+                postsCount={posts.length}
+                eventsCount={events.length}
+                onNavigate={setActiveTab}
+              />
+            )}
+
+            {activeTab === 'feed' && (
+              <FeedView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                posts={posts}
+                settings={settings}
+              />
+            )}
+
+            {activeTab === 'stories' && (
+              <StoriesView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                stories={stories}
+                settings={settings}
+              />
+            )}
+
+            {activeTab === 'messages' && (
+              <MessagesView
+                currentUser={profile}
+                friends={friends}
+                conversations={conversations}
+                notifications={notifications}
+                activeConversationId={activeConversationId}
+                onSelectConversation={setActiveConversationId}
+              />
+            )}
+
+            {activeTab === 'rooms' && (
+              <RoomsView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                rooms={rooms}
+                settings={settings}
+              />
+            )}
+
+            {activeTab === 'activity' && (
+              <LiveActivityView
+                currentUser={profile}
+                friends={friends}
+                posts={posts}
+                stories={stories}
+                announcements={announcements}
+                events={events}
+                rooms={rooms}
+                polls={polls}
+                onNavigate={setActiveTab}
+                onStartDirectChat={handleStartDirectChat}
+              />
+            )}
+
+            {activeTab === 'friends' && (
+              <FriendsView
+                currentUser={profile}
+                friends={friends}
+                onStartDirectChat={handleStartDirectChat}
+              />
+            )}
+
+            {activeTab === 'gallery' && (
+              <GalleryView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                posts={posts}
+                settings={settings}
+              />
+            )}
+
+            {activeTab === 'announcements' && (
+              <AnnouncementsView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                announcements={announcements}
+              />
+            )}
+
+            {activeTab === 'events' && (
+              <EventsView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                events={events}
+                polls={polls}
+                settings={settings}
+              />
+            )}
+
+            {activeTab === 'games' && (
+              <GamesView
+                currentUser={profile}
+                friends={friends}
+                scores={gameScores}
+                matches={gameMatches}
+              />
+            )}
+
+            {activeTab === 'study' && (
+              <StudyView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                schedule={studySchedule}
+                goals={studyGoals}
+                sessions={studySessions}
+              />
+            )}
+
+            {activeTab === 'assistant' && (
+              <AssistantView currentUser={profile} announcements={announcements} />
+            )}
+
+            {activeTab === 'notifications' && (
+              <NotificationsView notifications={notifications} onNavigate={setActiveTab} />
+            )}
+
+            {activeTab === 'profile' && (
+              <ProfileView
+                profile={profile}
+                friends={friends}
+                posts={posts}
+                events={events}
+                gameScores={gameScores}
+                studySessions={studySessions}
+              />
+            )}
+
+            {activeTab === 'settings' && <SettingsView profile={profile} />}
+
+            {activeTab === 'admin' && isAdmin && (
+              <AdminView
+                currentUser={profile}
+                allProfiles={allProfiles}
+                invitations={invitations}
+                reports={reports}
+                posts={posts}
+                stories={stories}
+                rooms={rooms}
+                polls={polls}
+                announcements={announcements}
+                events={events}
+                loginLogs={loginLogs}
+                auditLogs={auditLogs}
+                settings={settings}
+                onNavigate={setActiveTab}
+              />
+            )}
+          </AppShell>
+        </div>
+      )}
+    </PersonalizationProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <Ma2App />
+    </ErrorBoundary>
+  );
+}

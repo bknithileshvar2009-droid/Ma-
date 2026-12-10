@@ -1,0 +1,6 @@
+{
+  "name": "MA² Logo Studio",
+  "description": "Brand showcase and interactive logo adaptation studio for MA² — Only Us. Our Own World.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
