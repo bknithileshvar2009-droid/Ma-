@@ -9,6 +9,7 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -26,7 +27,11 @@ import { PersonalizationProvider } from './lib/personalization';
 import type {
   Announcement,
   AppNotification,
+  AppreciationNote,
   AuditLog,
+  BucketListItem,
+  CallSession,
+  CelebrationItem,
   CircleEvent,
   CirclePoll,
   CircleRoom,
@@ -35,8 +40,11 @@ import type {
   GalleryPost,
   GameMatch,
   GameScore,
+  GamificationProfile,
   Invitation,
   LoginLog,
+  MemoryPin,
+  MusicPlaylist,
   NavSection,
   PlatformSettings,
   Profile,
@@ -44,6 +52,11 @@ import type {
   StudyGoal,
   StudyScheduleSlot,
   StudySession,
+  SuggestionItem,
+  UniverseRoom,
+  WorkspaceDoc,
+  WorkspaceTask,
+  XpClaim,
 } from './types/ma2';
 import { AmbientBackdrop } from './components/AmbientBackdrop';
 import { AppShell } from './components/AppShell';
@@ -53,21 +66,32 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { WelcomeSplash } from './components/WelcomeSplash';
 import { AdminView } from './views/AdminView';
 import { AnnouncementsView } from './views/AnnouncementsView';
+import { ArchiveView } from './views/ArchiveView';
 import { AssistantView } from './views/AssistantView';
+import { CelebrationsView } from './views/CelebrationsView';
+import { ConnectView } from './views/ConnectView';
+import { DigitalIdView } from './views/DigitalIdView';
 import { EventsView } from './views/EventsView';
 import { FeedView } from './views/FeedView';
 import { FriendsView } from './views/FriendsView';
 import { GalleryView } from './views/GalleryView';
 import { GamesView } from './views/GamesView';
+import { GamificationView } from './views/GamificationView';
 import { HomeView } from './views/HomeView';
 import { LiveActivityView } from './views/LiveActivityView';
+import { MemoryMapView } from './views/MemoryMapView';
 import { MessagesView } from './views/MessagesView';
 import { NotificationsView } from './views/NotificationsView';
 import { ProfileView } from './views/ProfileView';
+import { RandomizerView } from './views/RandomizerView';
 import { RoomsView } from './views/RoomsView';
 import { SettingsView } from './views/SettingsView';
+import { SocialWallView } from './views/SocialWallView';
 import { StoriesView } from './views/StoriesView';
 import { StudyView } from './views/StudyView';
+import { UniverseView } from './views/UniverseView';
+import { VibesView } from './views/VibesView';
+import { WorkspaceView } from './views/WorkspaceView';
 
 function Ma2App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -78,6 +102,7 @@ function Ma2App() {
 
   const [activeTab, setActiveTab] = useState<NavSection>('feed');
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [pendingCallId, setPendingCallId] = useState<string | null>(null);
 
   // V1 Live synced collections
   const [friends, setFriends] = useState<Profile[]>([]);
@@ -102,6 +127,21 @@ function Ma2App() {
   const [studySessions, setStudySessions] = useState<StudySession[]>([]);
   const [loginLogs, setLoginLogs] = useState<LoginLog[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+
+  // V3 Live synced collections
+  const [universeRooms, setUniverseRooms] = useState<UniverseRoom[]>([]);
+  const [calls, setCalls] = useState<CallSession[]>([]);
+  const [dismissedCallIds, setDismissedCallIds] = useState<string[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceDoc[]>([]);
+  const [workspaceTasks, setWorkspaceTasks] = useState<WorkspaceTask[]>([]);
+  const [gamificationProfiles, setGamificationProfiles] = useState<GamificationProfile[]>([]);
+  const [myXpClaims, setMyXpClaims] = useState<XpClaim[]>([]);
+  const [celebrations, setCelebrations] = useState<CelebrationItem[]>([]);
+  const [playlists, setPlaylists] = useState<MusicPlaylist[]>([]);
+  const [memoryPins, setMemoryPins] = useState<MemoryPin[]>([]);
+  const [appreciations, setAppreciations] = useState<AppreciationNote[]>([]);
+  const [suggestions, setSuggestions] = useState<SuggestionItem[]>([]);
+  const [bucketList, setBucketList] = useState<BucketListItem[]>([]);
 
   const seenNotifIdsRef = useRef<Set<string> | null>(null);
 
@@ -134,7 +174,6 @@ function Ma2App() {
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as Profile;
-          // Enforce "Log out from all devices"
           const revokedAt = toMillis(data.sessionRevokedBefore);
           const signInAt = firebaseUser.metadata.lastSignInTime
             ? new Date(firebaseUser.metadata.lastSignInTime).getTime()
@@ -199,6 +238,15 @@ function Ma2App() {
       !maintenanceBlocked,
   );
 
+  // Redirect non-admins if an admin disables the currently active module
+  useEffect(() => {
+    if (!settings?.disabledModules?.length || isAdmin) return;
+    const alwaysAllowed = new Set<NavSection>(['feed', 'profile', 'settings', 'notifications']);
+    if (!alwaysAllowed.has(activeTab) && settings.disabledModules.includes(activeTab)) {
+      setActiveTab('feed');
+    }
+  }, [settings?.disabledModules, activeTab, isAdmin]);
+
   // 3. Online/offline presence + once-per-session login log & notification
   useEffect(() => {
     if (!isApproved || !profile) return;
@@ -214,7 +262,6 @@ function Ma2App() {
 
     setOnline(true);
 
-    // Record login activity + alert notification once per browser session
     const sessionKey = `ma2_login_logged_${profile.uid}`;
     let alreadyLogged = false;
     try {
@@ -266,7 +313,7 @@ function Ma2App() {
     };
   }, [isApproved, profile?.uid]);
 
-  // 4. Core real-time circle subscriptions (only active once approved & not in maintenance lock)
+  // 4. Core real-time circle subscriptions (V1 + V2 + V3)
   useEffect(() => {
     if (!isApproved || !profile) return;
 
@@ -365,7 +412,7 @@ function Ma2App() {
                   icon: '/pwa-192x192.png',
                 });
               } catch {
-                // Ignore browser environments that disallow direct Notification constructor
+                // Ignore unsupported browser Notification calls
               }
             }
           }
@@ -376,7 +423,7 @@ function Ma2App() {
       ),
     );
 
-    // V2: Stories (24h window filtered in view)
+    // V2: Stories
     unsubs.push(
       onSnapshot(
         query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(60)),
@@ -409,7 +456,7 @@ function Ma2App() {
       ),
     );
 
-    // V2: Mini-Games scores & live multiplayer matches
+    // V2: Mini-Games
     unsubs.push(
       onSnapshot(
         query(collection(db, 'game_scores'), orderBy('createdAt', 'desc'), limit(100)),
@@ -434,7 +481,7 @@ function Ma2App() {
       ),
     );
 
-    // V2: Study Hub schedule, goals & sessions
+    // V2: Study Hub
     unsubs.push(
       onSnapshot(
         query(collection(db, 'study_schedule'), limit(60)),
@@ -471,10 +518,207 @@ function Ma2App() {
       ),
     );
 
+    // V3: Universe Rooms
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'universe_rooms'), limit(60)),
+        (snap) => {
+          setUniverseRooms(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<UniverseRoom, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'universe_rooms'),
+      ),
+    );
+
+    // V3: Calls (Rule-aligned: Admins list all, members list calls where invitedUids contains self)
+    unsubs.push(
+      onSnapshot(
+        isAdmin
+          ? query(collection(db, 'calls'), limit(50))
+          : query(
+              collection(db, 'calls'),
+              where('invitedUids', 'array-contains', profile.uid),
+              limit(50),
+            ),
+        (snap) => {
+          setCalls(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CallSession, 'id'>) })));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'calls'),
+      ),
+    );
+
+    // V3: Workspaces (Rule-aligned: Admins list all, members merge circle-wide + allowedUids docs)
+    if (isAdmin) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'workspaces'), limit(60)),
+          (snap) => {
+            setWorkspaces(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WorkspaceDoc, 'id'>) })),
+            );
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'workspaces'),
+        ),
+      );
+    } else {
+      let circleDocs: WorkspaceDoc[] = [];
+      let restrictedDocs: WorkspaceDoc[] = [];
+      const syncMerged = () => {
+        const map = new Map<string, WorkspaceDoc>();
+        for (const w of circleDocs) map.set(w.id, w);
+        for (const w of restrictedDocs) map.set(w.id, w);
+        setWorkspaces(Array.from(map.values()));
+      };
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'workspaces'), where('visibility', '==', 'circle'), limit(50)),
+          (snap) => {
+            circleDocs = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<WorkspaceDoc, 'id'>),
+            }));
+            syncMerged();
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'workspaces'),
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'workspaces'),
+            where('allowedUids', 'array-contains', profile.uid),
+            limit(40),
+          ),
+          (snap) => {
+            restrictedDocs = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<WorkspaceDoc, 'id'>),
+            }));
+            syncMerged();
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'workspaces'),
+        ),
+      );
+    }
+
+    // V3: Workspace Tasks
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'workspace_tasks'), limit(100)),
+        (snap) => {
+          setWorkspaceTasks(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WorkspaceTask, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'workspace_tasks'),
+      ),
+    );
+
+    // V3: Gamification Profiles & Personal XP Claims
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'gamification_profiles'), limit(100)),
+        (snap) => {
+          setGamificationProfiles(snap.docs.map((d) => d.data() as GamificationProfile));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'gamification_profiles'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'xp_claims'), where('uid', '==', profile.uid), limit(80)),
+        (snap) => {
+          const items = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<XpClaim, 'id'>) }))
+            .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          setMyXpClaims(items);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'xp_claims'),
+      ),
+    );
+
+    // V3: Celebrations
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'celebrations'), orderBy('createdAt', 'desc'), limit(60)),
+        (snap) => {
+          setCelebrations(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CelebrationItem, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'celebrations'),
+      ),
+    );
+
+    // V3: Vibes Playlists
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'playlists'), orderBy('createdAt', 'desc'), limit(40)),
+        (snap) => {
+          setPlaylists(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MusicPlaylist, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'playlists'),
+      ),
+    );
+
+    // V3: Memory Map Pins
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'memory_pins'), orderBy('createdAt', 'desc'), limit(80)),
+        (snap) => {
+          setMemoryPins(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MemoryPin, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'memory_pins'),
+      ),
+    );
+
+    // V3: Social Experience Wall
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'appreciations'), orderBy('createdAt', 'desc'), limit(60)),
+        (snap) => {
+          setAppreciations(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AppreciationNote, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'appreciations'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'suggestions'), orderBy('createdAt', 'desc'), limit(60)),
+        (snap) => {
+          setSuggestions(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SuggestionItem, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'suggestions'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'bucket_list'), orderBy('createdAt', 'desc'), limit(60)),
+        (snap) => {
+          setBucketList(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BucketListItem, 'id'>) })),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'bucket_list'),
+      ),
+    );
+
     return () => {
       for (const u of unsubs) u();
     };
-  }, [isApproved, profile?.uid]);
+  }, [isApproved, profile?.uid, isAdmin]);
 
   // 5. Admin-only real-time subscriptions
   useEffect(() => {
@@ -556,6 +800,20 @@ function Ma2App() {
     [allProfiles],
   );
 
+  const incomingCall = useMemo(() => {
+    if (!profile) return null;
+    return (
+      calls.find(
+        (c) =>
+          c.status === 'ringing' &&
+          c.hostUid !== profile.uid &&
+          !c.participantIds.includes(profile.uid) &&
+          c.invitedUids.includes(profile.uid) &&
+          !dismissedCallIds.includes(c.id),
+      ) || null
+    );
+  }, [calls, profile, dismissedCallIds]);
+
   const handleStartDirectChat = async (friend: Profile) => {
     if (!profile) return;
     const existing = conversations.find(
@@ -573,42 +831,109 @@ function Ma2App() {
 
     const convId = makeSafeId('conv');
     const now = serverTimestamp();
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'conversations', convId), {
-      type: 'direct',
-      title: friend.displayName,
-      createdBy: profile.uid,
-      participantIds: [profile.uid, friend.uid],
-      adminIds: [profile.uid],
-      lastMessageText: '',
-      lastMessageSenderId: '',
-      lastMessageAt: now,
-      createdAt: now,
-      updatedAt: now,
-    });
-    batch.set(doc(db, 'conversations', convId, 'members', profile.uid), {
-      uid: profile.uid,
-      displayName: profile.displayName,
-      isTyping: false,
-      typingAt: now,
-      lastReadAt: now,
-      joinedAt: now,
-    });
-    batch.set(doc(db, 'conversations', convId, 'members', friend.uid), {
-      uid: friend.uid,
-      displayName: friend.displayName,
-      isTyping: false,
-      typingAt: now,
-      lastReadAt: now,
-      joinedAt: now,
-    });
 
     try {
+      await setDoc(doc(db, 'conversations', convId), {
+        type: 'direct',
+        title: friend.displayName,
+        createdBy: profile.uid,
+        participantIds: [profile.uid, friend.uid],
+        adminIds: [profile.uid],
+        lastMessageText: '',
+        lastMessageSenderId: '',
+        lastMessageAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'conversations', convId, 'members', profile.uid), {
+        uid: profile.uid,
+        displayName: profile.displayName,
+        isTyping: false,
+        typingAt: now,
+        lastReadAt: now,
+        joinedAt: now,
+      });
+      batch.set(doc(db, 'conversations', convId, 'members', friend.uid), {
+        uid: friend.uid,
+        displayName: friend.displayName,
+        isTyping: false,
+        typingAt: now,
+        lastReadAt: now,
+        joinedAt: now,
+      });
       await batch.commit();
+
       setActiveConversationId(convId);
       setActiveTab('messages');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `conversations/${convId}`);
+    }
+  };
+
+  const handleStartCallShortcut = async ({
+    title,
+    callType,
+    inviteeUids,
+  }: {
+    title: string;
+    callType: 'voice' | 'video' | 'group';
+    inviteeUids: string[];
+  }) => {
+    if (!profile) return;
+    const callId = makeSafeId('call');
+    const now = serverTimestamp();
+    const cleanInvitees = Array.from(
+      new Set(inviteeUids.filter((uid) => uid && uid !== profile.uid)),
+    ).slice(0, 40);
+
+    try {
+      await setDoc(doc(db, 'calls', callId), {
+        title: title.trim().slice(0, 80) || `${callType === 'voice' ? 'Voice' : 'Video'} Call`,
+        callType,
+        hostUid: profile.uid,
+        hostName: profile.displayName,
+        participantIds: [profile.uid],
+        invitedUids: Array.from(new Set([profile.uid, ...cleanInvitees])).slice(0, 50),
+        participantNames: [profile.displayName],
+        screenShareUid: '',
+        status: cleanInvitees.length > 0 ? 'ringing' : 'active',
+        startedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'calls', callId, 'participants', profile.uid), {
+        uid: profile.uid,
+        displayName: profile.displayName,
+        avatarUrl: profile.avatarUrl || '',
+        muted: false,
+        cameraOff: callType === 'voice',
+        screenSharing: false,
+        joinedAt: now,
+        updatedAt: now,
+      });
+
+      cleanInvitees.slice(0, 12).forEach((uid) => {
+        batch.set(doc(db, 'notifications', makeSafeId('notif')), {
+          recipientUid: uid,
+          senderUid: profile.uid,
+          type: 'call',
+          title: `Incoming ${callType} call`,
+          body: `${profile.displayName} is calling you ("${title.trim().slice(0, 60) || 'MA² Connect'}")`,
+          linkTab: 'connect',
+          read: false,
+          createdAt: now,
+        });
+      });
+
+      await batch.commit();
+      setPendingCallId(callId);
+      setActiveTab('connect');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `calls/${callId}`);
     }
   };
 
@@ -626,7 +951,7 @@ function Ma2App() {
             profileLoading={profileLoading}
             settings={settings}
             maintenanceBlocked={maintenanceBlocked}
-            onProfileCreated={() => setActiveTab('feed')}
+            onProfileCreated={() => setActiveTab('universe')}
           />
         </div>
       ) : (
@@ -643,7 +968,25 @@ function Ma2App() {
             unreadNotifications={unreadNotifications}
             unreadMessages={unreadMessages}
             pendingApprovalsCount={pendingApprovalsCount}
+            settings={settings}
+            incomingCall={incomingCall}
+            onJoinCall={(callId) => {
+              setPendingCallId(callId);
+              setActiveTab('connect');
+            }}
+            onDismissCall={(callId) => {
+              setDismissedCallIds((prev) => (prev.includes(callId) ? prev : [...prev, callId]));
+            }}
           >
+            {activeTab === 'universe' && (
+              <UniverseView
+                currentUser={profile}
+                friends={friends}
+                universeRooms={universeRooms}
+                onStartDirectChat={handleStartDirectChat}
+              />
+            )}
+
             {activeTab === 'home' && (
               <HomeView
                 profile={profile}
@@ -684,6 +1027,28 @@ function Ma2App() {
                 notifications={notifications}
                 activeConversationId={activeConversationId}
                 onSelectConversation={setActiveConversationId}
+                onStartCall={handleStartCallShortcut}
+              />
+            )}
+
+            {activeTab === 'connect' && (
+              <ConnectView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                calls={calls}
+                initialCallId={pendingCallId}
+                onClearInitialCallId={() => setPendingCallId(null)}
+              />
+            )}
+
+            {activeTab === 'workspace' && (
+              <WorkspaceView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                workspaces={workspaces}
+                tasks={workspaceTasks}
               />
             )}
 
@@ -694,6 +1059,48 @@ function Ma2App() {
                 friends={friends}
                 rooms={rooms}
                 settings={settings}
+              />
+            )}
+
+            {activeTab === 'vibes' && (
+              <VibesView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                playlists={playlists}
+              />
+            )}
+
+            {activeTab === 'celebrations' && (
+              <CelebrationsView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                celebrations={celebrations}
+                events={events}
+              />
+            )}
+
+            {activeTab === 'map' && (
+              <MemoryMapView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                memoryPins={memoryPins}
+              />
+            )}
+
+            {activeTab === 'community' && (
+              <SocialWallView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                appreciations={appreciations}
+                suggestions={suggestions}
+                bucketList={bucketList}
+                polls={polls}
+                posts={posts}
+                studySessions={studySessions}
               />
             )}
 
@@ -715,8 +1122,11 @@ function Ma2App() {
             {activeTab === 'friends' && (
               <FriendsView
                 currentUser={profile}
+                isAdmin={isAdmin}
                 friends={friends}
                 onStartDirectChat={handleStartDirectChat}
+                onStartCall={handleStartCallShortcut}
+                onNavigate={setActiveTab}
               />
             )}
 
@@ -750,6 +1160,20 @@ function Ma2App() {
               />
             )}
 
+            {activeTab === 'gamification' && (
+              <GamificationView
+                currentUser={profile}
+                friends={friends}
+                gamificationProfiles={gamificationProfiles}
+                myXpClaims={myXpClaims}
+                posts={posts}
+                stories={stories}
+                gameScores={gameScores}
+                studySessions={studySessions}
+                workspaceTasks={workspaceTasks}
+              />
+            )}
+
             {activeTab === 'games' && (
               <GamesView
                 currentUser={profile}
@@ -770,8 +1194,35 @@ function Ma2App() {
               />
             )}
 
+            {activeTab === 'randomizer' && (
+              <RandomizerView currentUser={profile} friends={friends} />
+            )}
+
             {activeTab === 'assistant' && (
-              <AssistantView currentUser={profile} announcements={announcements} />
+              <AssistantView
+                currentUser={profile}
+                announcements={announcements}
+                posts={posts}
+                events={events}
+                workspaces={workspaces}
+              />
+            )}
+
+            {activeTab === 'archive' && (
+              <ArchiveView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                posts={posts}
+                announcements={announcements}
+                workspaces={workspaces}
+                events={events}
+                memoryPins={memoryPins}
+                studySessions={studySessions}
+              />
+            )}
+
+            {activeTab === 'digital_id' && (
+              <DigitalIdView currentUser={profile} friends={friends} />
             )}
 
             {activeTab === 'notifications' && (
@@ -786,6 +1237,7 @@ function Ma2App() {
                 events={events}
                 gameScores={gameScores}
                 studySessions={studySessions}
+                onNavigate={setActiveTab}
               />
             )}
 
@@ -805,6 +1257,9 @@ function Ma2App() {
                 events={events}
                 loginLogs={loginLogs}
                 auditLogs={auditLogs}
+                workspaces={workspaces}
+                calls={calls}
+                suggestions={suggestions}
                 settings={settings}
                 onNavigate={setActiveTab}
               />

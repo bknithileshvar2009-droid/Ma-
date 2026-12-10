@@ -12,10 +12,12 @@ import {
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   Clock,
   KeyRound,
   Lock,
+  LogIn,
   LogOut,
   Mail,
   Moon,
@@ -32,10 +34,13 @@ import {
   db,
   googleAuthProvider,
   handleFirestoreError,
+  toMillis,
 } from '../lib/firebase';
+import { uploadPrivateMedia } from '../lib/media';
 import { usePersonalization } from '../lib/personalization';
 import type { Invitation, PlatformSettings, Profile } from '../types/ma2';
 import { BrandMark } from './BrandMark';
+import { MemberAvatar } from './MemberAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthGateProps {
@@ -74,10 +79,13 @@ export function AuthGate({
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [bio, setBio] = useState('');
+  const [onboardingAvatar, setOnboardingAvatar] = useState('');
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [suggestSignup, setSuggestSignup] = useState(false);
 
   useEffect(() => {
     if (firebaseUser) {
@@ -88,8 +96,11 @@ export function AuthGate({
         const prefix = firebaseUser.email.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_');
         setUsername(prefix.slice(0, 20));
       }
+      if (!onboardingAvatar && firebaseUser.photoURL) {
+        setOnboardingAvatar(firebaseUser.photoURL);
+      }
     }
-  }, [firebaseUser, displayName, username]);
+  }, [firebaseUser, displayName, username, onboardingAvatar]);
 
   const isFounder =
     Boolean(firebaseUser?.emailVerified) &&
@@ -102,6 +113,7 @@ export function AuthGate({
     e.preventDefault();
     setError('');
     setNotice('');
+    setSuggestSignup(false);
     setBusy(true);
     try {
       await signInWithEmailAndPassword(auth, email.trim(), password);
@@ -111,14 +123,17 @@ export function AuthGate({
         setError(
           'Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method). You can enable it there or use Google Sign-In below.',
         );
+      } else if (code === 'auth/user-not-found') {
+        setError('No account exists for this email yet.');
+        setSuggestSignup(true);
       } else if (
         code === 'auth/invalid-credential' ||
-        code === 'auth/wrong-password' ||
-        code === 'auth/user-not-found'
+        code === 'auth/wrong-password'
       ) {
-        setError('Invalid email or password. Please verify your credentials.');
+        setError('Invalid email or password. If you do not have an account yet, try Sign Up.');
+        setSuggestSignup(true);
       } else {
-        setError(err instanceof Error ? err.message : 'Unable to sign in.');
+        setError(err instanceof Error ? err.message : 'Unable to log in.');
       }
     } finally {
       setBusy(false);
@@ -128,6 +143,7 @@ export function AuthGate({
   const handleGoogleSignIn = async () => {
     setError('');
     setNotice('');
+    setSuggestSignup(false);
     setBusy(true);
     try {
       await signInWithPopup(auth, googleAuthProvider);
@@ -145,6 +161,7 @@ export function AuthGate({
     e.preventDefault();
     setError('');
     setNotice('');
+    setSuggestSignup(false);
     if (!email.trim()) {
       setError('Enter your registered email address.');
       return;
@@ -209,6 +226,10 @@ export function AuthGate({
       if (inviteData.revoked) {
         throw new Error('This invitation code has been revoked by the administrator.');
       }
+      const expMs = toMillis(inviteData.expiresAt);
+      if (expMs > 0 && expMs <= Date.now()) {
+        throw new Error('This invitation code has expired. Request a new invite from the administrator.');
+      }
       if (inviteData.usesCount >= inviteData.maxUses) {
         throw new Error('This invitation code has reached its maximum number of uses.');
       }
@@ -251,6 +272,7 @@ export function AuthGate({
           maintenanceMode: false,
           allowStoryUploads: true,
           allowRoomsCreation: true,
+          disabledModules: [],
           updatedBy: user.uid,
           updatedAt: now,
         });
@@ -267,7 +289,7 @@ export function AuthGate({
       username: cleanUsername,
       displayName: cleanDisplay.slice(0, 64),
       bio: bioRaw.trim().slice(0, 300),
-      avatarUrl: user.photoURL || '',
+      avatarUrl: onboardingAvatar || user.photoURL || '',
       role: founderMode ? 'admin' : 'member',
       status: founderMode ? 'approved' : 'pending',
       inviteCode: assignedInvite,
@@ -278,6 +300,9 @@ export function AuthGate({
       notifyAnnouncements: true,
       notifyEvents: true,
       notifyComments: true,
+      universeTheme: 'nebula',
+      unlockedFrames: ['classic'],
+      activeFrame: 'classic',
       joinedAt: now,
       createdAt: now,
       updatedAt: now,
@@ -314,11 +339,15 @@ export function AuthGate({
     e.preventDefault();
     setError('');
     setNotice('');
+    setSuggestSignup(false);
 
+    const cleanEmail = email.trim();
+    const isFounderEmail = cleanEmail.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
     const cleanCode = inviteCode.trim().toUpperCase();
     const cleanUsername = normalizeUsername(username);
-    if (!cleanCode) {
-      setError('An invitation code is required to join MA².');
+
+    if (!isFounderEmail && !cleanCode) {
+      setError('An invitation code is required to sign up for MA².');
       return;
     }
     if (cleanUsername.length < 3) {
@@ -336,20 +365,49 @@ export function AuthGate({
 
     setBusy(true);
     try {
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
       await sendEmailVerification(cred.user);
       setNotice('Account created! Please verify your email address using the link we just sent.');
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/operation-not-allowed') {
+      if (code === 'auth/email-already-in-use') {
+        // Account already exists: attempt direct login with supplied credentials, or route to Login tab
+        try {
+          await signInWithEmailAndPassword(auth, cleanEmail, password);
+          setNotice('Your account already existed — logged you in!');
+        } catch {
+          setTab('signin');
+          setPassword('');
+          setNotice(
+            `An account for ${cleanEmail} already exists. Please log in below with your password or Google.`,
+          );
+        }
+      } else if (code === 'auth/operation-not-allowed') {
         setError(
-          'Email/Password registration is not yet enabled in Firebase Console (Authentication → Sign-in method). Please enable it or register with Google below.',
+          'Email/Password signup is not yet enabled in Firebase Console (Authentication → Sign-in method). Please enable it or use Google below.',
         );
       } else {
-        setError(err instanceof Error ? err.message : 'Registration failed.');
+        setError(err instanceof Error ? err.message : 'Sign up failed.');
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleOnboardingAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !firebaseUser) return;
+    setUploadingAvatar(true);
+    setError('');
+    try {
+      const uploaded = await uploadPrivateMedia(file, 'avatars', firebaseUser.uid);
+      if (uploaded.mediaType !== 'image') throw new Error('Profile picture must be an image.');
+      setOnboardingAvatar(uploaded.url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not process profile picture.');
+    } finally {
+      setUploadingAvatar(false);
     }
   };
 
@@ -526,7 +584,7 @@ export function AuthGate({
               <BrandMark size="sm" animated3d />
               <div>
                 <h1 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
-                  {isFounder ? 'Initialize Administrator Profile' : 'Complete Invitation Registration'}
+                  {isFounder ? 'Initialize Administrator Profile' : 'Complete Your Profile'}
                 </h1>
                 <p className="text-xs text-slate-600 dark:text-slate-400">{firebaseUser.email}</p>
               </div>
@@ -542,8 +600,8 @@ export function AuthGate({
 
           <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
             {isFounder
-              ? 'Your account is recognized as the founding MA² administrator. Set your handle to open the private circle.'
-              : 'Enter the invitation code provided by the administrator and choose your unique @username. Your account will enter the approval queue.'}
+              ? 'Your account is recognized as the founding MA² administrator. Set your handle and profile photo to open the private circle.'
+              : 'Enter the invitation code provided by the administrator and set up your MA² profile to join the approval queue.'}
           </p>
 
           {error && (
@@ -554,6 +612,29 @@ export function AuthGate({
           )}
 
           <form onSubmit={handleCompleteOnboarding} className="space-y-4">
+            <div className="flex items-center gap-4">
+              <MemberAvatar
+                src={onboardingAvatar}
+                name={displayName || firebaseUser.email || 'M'}
+                size="lg"
+              />
+              <div>
+                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <Camera className="w-3.5 h-3.5 text-blue-500" />
+                  {uploadingAvatar ? 'Uploading photo...' : 'Upload Profile Picture'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleOnboardingAvatar}
+                    className="hidden"
+                  />
+                </label>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Optional · JPG, PNG, or WebP
+                </p>
+              </div>
+            </div>
+
             {!isFounder && (
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
@@ -615,7 +696,7 @@ export function AuthGate({
 
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || uploadingAvatar}
               className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-medium text-sm transition-colors flex items-center justify-center gap-2"
             >
               <ShieldCheck className="w-4 h-4" />
@@ -705,7 +786,11 @@ export function AuthGate({
           aria-label="Toggle Light/Dark theme"
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl ma2-glass text-xs font-medium text-slate-700 dark:text-slate-200"
         >
-          {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-blue-600" />}
+          {theme === 'dark' ? (
+            <Sun className="w-3.5 h-3.5 text-amber-400" />
+          ) : (
+            <Moon className="w-3.5 h-3.5 text-blue-600" />
+          )}
           <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
         </button>
       </div>
@@ -727,7 +812,7 @@ export function AuthGate({
                 MA² — Only Us. Our Own World.
               </h1>
               <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-                A next-generation, invitation-only digital world exclusively for our circle. Real-time rooms, 24h stories, friendship feed, gaming battles, study sprints, and private events.
+                A next-generation, invitation-only digital universe exclusively for our circle. Virtual spaces, live voice &amp; video calls, collaborative workspaces, shared vibes, and private memories.
               </p>
             </div>
           </div>
@@ -742,8 +827,8 @@ export function AuthGate({
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Strict Approval</p>
             </div>
             <div>
-              <p className="font-mono text-sm font-semibold text-slate-900 dark:text-white">MA² V2</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Live Friend Hub</p>
+              <p className="font-mono text-sm font-semibold text-slate-900 dark:text-white">MA² V3</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Digital Universe</p>
             </div>
           </div>
         </div>
@@ -756,14 +841,16 @@ export function AuthGate({
                 setTab('signin');
                 setError('');
                 setNotice('');
+                setSuggestSignup(false);
               }}
-              className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
                 tab === 'signin'
                   ? 'bg-blue-600 text-white shadow'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              Member Sign In
+              <LogIn className="w-3.5 h-3.5" />
+              Login
             </button>
             <button
               type="button"
@@ -771,14 +858,16 @@ export function AuthGate({
                 setTab('register');
                 setError('');
                 setNotice('');
+                setSuggestSignup(false);
               }}
-              className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
                 tab === 'register'
                   ? 'bg-blue-600 text-white shadow'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              Invited Registration
+              <UserPlus className="w-3.5 h-3.5" />
+              Sign Up
             </button>
             <button
               type="button"
@@ -786,6 +875,7 @@ export function AuthGate({
                 setTab('reset');
                 setError('');
                 setNotice('');
+                setSuggestSignup(false);
               }}
               className={`py-2 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                 tab === 'reset'
@@ -798,9 +888,25 @@ export function AuthGate({
           </div>
 
           {error && (
-            <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+            <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-200 space-y-2">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+              {suggestSignup && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('register');
+                    setError('');
+                    setSuggestSignup(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-600 text-white text-xs font-medium"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  Go to Sign Up
+                </button>
+              )}
             </div>
           )}
 
@@ -812,13 +918,13 @@ export function AuthGate({
           )}
 
           {tab === 'signin' && (
-            <div className="space-y-5">
+            <div className="space-y-4">
               <div>
                 <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
-                  Enter the Circle
+                  Member Login
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  Sign in with your approved member email or Google account.
+                  Already have an account? Log in with your email or Google account.
                 </p>
               </div>
 
@@ -854,7 +960,7 @@ export function AuthGate({
                   disabled={busy}
                   className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition-colors"
                 >
-                  {busy ? 'Signing in...' : 'Sign In with Email'}
+                  {busy ? 'Logging in...' : 'Login with Email'}
                 </button>
               </form>
 
@@ -875,6 +981,22 @@ export function AuthGate({
                 <ShieldCheck className="w-4 h-4 text-blue-500 dark:text-blue-400" />
                 Continue with Google
               </button>
+
+              <p className="text-center text-xs text-slate-600 dark:text-slate-400 pt-1">
+                New to MA²?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('register');
+                    setError('');
+                    setNotice('');
+                    setSuggestSignup(false);
+                  }}
+                  className="text-blue-600 dark:text-blue-400 font-semibold hover:underline"
+                >
+                  Sign Up with an Invite
+                </button>
+              </p>
             </div>
           )}
 
@@ -882,27 +1004,29 @@ export function AuthGate({
             <div className="space-y-4">
               <div>
                 <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
-                  Join by Invitation
+                  Create Account (Sign Up)
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  Public signups are closed. You must have a valid administrator invite code.
+                  Invitation required. If your account already exists, we&apos;ll log you straight in.
                 </p>
               </div>
 
               <form onSubmit={handleRegisterWithEmail} className="space-y-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Invitation Code
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={inviteCode}
-                    onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                    placeholder="MA2-XXXXXX"
-                    className="w-full px-3.5 py-2 rounded-xl ma2-input font-mono text-sm focus:outline-none focus:border-blue-500"
-                  />
-                </div>
+                {email.trim().toLowerCase() !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Invitation Code
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                      placeholder="MA2-XXXXXX"
+                      className="w-full px-3.5 py-2 rounded-xl ma2-input font-mono text-sm focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -964,7 +1088,7 @@ export function AuthGate({
                   className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition-colors flex items-center justify-center gap-2"
                 >
                   <UserPlus className="w-4 h-4" />
-                  {busy ? 'Creating Account...' : 'Register with Invitation'}
+                  {busy ? 'Creating Account...' : 'Sign Up & Join Circle'}
                 </button>
               </form>
 
@@ -975,8 +1099,23 @@ export function AuthGate({
                 className="w-full py-2.5 px-4 rounded-xl border border-slate-300 dark:border-white/15 bg-white/70 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-slate-900 dark:text-slate-100 text-sm font-medium transition-colors flex items-center justify-center gap-2"
               >
                 <ShieldCheck className="w-4 h-4 text-violet-500 dark:text-violet-400" />
-                Register via Google + Invite Code
+                Sign Up with Google
               </button>
+
+              <p className="text-center text-xs text-slate-600 dark:text-slate-400 pt-1">
+                Already have an account?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('signin');
+                    setError('');
+                    setNotice('');
+                  }}
+                  className="text-blue-600 dark:text-blue-400 font-semibold hover:underline"
+                >
+                  Login instead
+                </button>
+              </p>
             </div>
           )}
 

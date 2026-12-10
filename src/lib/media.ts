@@ -24,6 +24,8 @@ async function encodeImageAtScale(
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas context unavailable.');
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, width, height);
   ctx.drawImage(img, 0, 0, width, height);
 
   const dataUrl = canvas.toDataURL('image/jpeg', quality);
@@ -41,6 +43,7 @@ export async function compressImageToDataUrl(
   file: File,
   maxDimension = 1080,
   quality = 0.82,
+  targetLimit = 300000,
 ): Promise<{ dataUrl: string; blob: Blob }> {
   const rawUrl = await readFileAsDataUrl(file);
   const img = new Image();
@@ -52,14 +55,15 @@ export async function compressImageToDataUrl(
 
   const attempts: Array<[number, number]> = [
     [maxDimension, quality],
-    [maxDimension, 0.68],
-    [Math.min(maxDimension, 840), 0.62],
-    [Math.min(maxDimension, 640), 0.55],
-    [480, 0.5],
+    [Math.min(maxDimension, 720), 0.72],
+    [Math.min(maxDimension, 512), 0.64],
+    [Math.min(maxDimension, 400), 0.56],
+    [320, 0.48],
+    [240, 0.44],
   ];
 
   let latest = await encodeImageAtScale(img, attempts[0][0], attempts[0][1]);
-  for (let i = 1; i < attempts.length && latest.dataUrl.length > 340000; i += 1) {
+  for (let i = 1; i < attempts.length && latest.dataUrl.length > targetLimit; i += 1) {
     latest = await encodeImageAtScale(img, attempts[i][0], attempts[i][1]);
   }
   return latest;
@@ -78,15 +82,16 @@ export async function uploadPrivateMedia(
   }
 
   if (isImage) {
-    const maxDim = folder === 'avatars' ? 512 : 1080;
-    const { dataUrl, blob } = await compressImageToDataUrl(file, maxDim, 0.82);
+    const maxDim = folder === 'avatars' ? 420 : 1080;
+    const limit = folder === 'avatars' ? 290000 : 560000;
+    const { dataUrl, blob } = await compressImageToDataUrl(file, maxDim, 0.82, limit);
 
     try {
       const storageRef = ref(storage, `ma2/${folder}/${uid}_${Date.now()}.jpg`);
       const uploadTask = uploadBytes(storageRef, blob, { contentType: 'image/jpeg' });
       const url = await Promise.race([
         uploadTask.then((snap) => getDownloadURL(snap.ref)),
-        new Promise<string>((_, reject) => setTimeout(() => reject(new Error('storage-timeout')), 3000)),
+        new Promise<string>((_, reject) => setTimeout(() => reject(new Error('storage-timeout')), 2500)),
       ]);
       return { url, mediaType: 'image' };
     } catch {
@@ -139,3 +144,50 @@ export async function uploadVoiceNote(blob: Blob, uid: string): Promise<string> 
     return dataUrl;
   }
 }
+
+export async function uploadWorkspaceFile(
+  file: File,
+  uid: string,
+): Promise<{ url: string; fileName: string }> {
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error('Workspace files must be 12 MB or smaller.');
+  }
+
+  if (file.type.startsWith('image/')) {
+    const { dataUrl, blob } = await compressImageToDataUrl(file, 1200, 0.82);
+    try {
+      const storageRef = ref(storage, `ma2/workspace/${uid}_${Date.now()}.jpg`);
+      const uploadTask = uploadBytes(storageRef, blob, { contentType: 'image/jpeg' });
+      const url = await Promise.race([
+        uploadTask.then((snap) => getDownloadURL(snap.ref)),
+        new Promise<string>((_, reject) => setTimeout(() => reject(new Error('storage-timeout')), 3500)),
+      ]);
+      return { url, fileName: file.name };
+    } catch {
+      if (dataUrl.length > 580000) {
+        throw new Error('Compressed image exceeds inline storage limit. Choose a smaller image.');
+      }
+      return { url: dataUrl, fileName: file.name };
+    }
+  }
+
+  try {
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storageRef = ref(storage, `ma2/workspace/${uid}_${Date.now()}_${safeName}`);
+    const uploadTask = uploadBytes(storageRef, file, {
+      contentType: file.type || 'application/octet-stream',
+    });
+    const url = await Promise.race([
+      uploadTask.then((snap) => getDownloadURL(snap.ref)),
+      new Promise<string>((_, reject) => setTimeout(() => reject(new Error('storage-timeout')), 4500)),
+    ]);
+    return { url, fileName: file.name };
+  } catch {
+    const dataUrl = await readFileAsDataUrl(file);
+    if (dataUrl.length > 600000) {
+      throw new Error('File exceeds 450 KB inline fallback limit when Storage is disabled.');
+    }
+    return { url: dataUrl, fileName: file.name };
+  }
+}
+

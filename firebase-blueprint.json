@@ -24,7 +24,7 @@
     },
     "Profile": {
       "title": "Profile",
-      "description": "Member public-to-circle profile without PII, with V2 personalization and block controls.",
+      "description": "Member public-to-circle profile without PII, with V2+V3 Universe, Digital ID, and personalization.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -52,6 +52,18 @@
         "customBadge": { "type": "string", "maxLength": 40 },
         "hiddenWidgets": { "type": "array" },
         "blockedUids": { "type": "array" },
+        "avatarConfig": { "type": "object" },
+        "universeTheme": { "type": "string", "enum": ["nebula", "cyberloft", "aurora_cabin", "zen_garden", "obsidian_lounge"] },
+        "universeQuote": { "type": "string", "maxLength": 140 },
+        "universeStatus": { "type": "string", "maxLength": 48 },
+        "universeWidgets": { "type": "array" },
+        "birthday": { "type": "string", "maxLength": 10 },
+        "anniversaryDate": { "type": "string", "maxLength": 10 },
+        "musicTaste": { "type": "array" },
+        "favoriteTrack": { "type": "string", "maxLength": 120 },
+        "favoritePostIds": { "type": "array" },
+        "unlockedFrames": { "type": "array" },
+        "activeFrame": { "type": "string", "maxLength": 32 },
         "joinedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -89,7 +101,7 @@
     },
     "Invitation": {
       "title": "Invitation",
-      "description": "Revocable admin-issued invitation code.",
+      "description": "Revocable and expirable admin-issued invitation code.",
       "type": "object",
       "properties": {
         "code": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^[A-Z0-9_-]+$" },
@@ -99,6 +111,7 @@
         "maxUses": { "type": "number" },
         "usesCount": { "type": "number" },
         "revoked": { "type": "boolean" },
+        "expiresAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -106,7 +119,7 @@
     },
     "Conversation": {
       "title": "Conversation",
-      "description": "Direct or group conversation room with V2 group admin, avatar, and pinning.",
+      "description": "Direct or group conversation room.",
       "type": "object",
       "properties": {
         "type": { "type": "string", "enum": ["direct", "group"] },
@@ -141,7 +154,7 @@
     },
     "Message": {
       "title": "Message",
-      "description": "Real-time chat message supporting text, image, video, voice audio, reactions, forwarding, and editing.",
+      "description": "Real-time chat message.",
       "type": "object",
       "properties": {
         "conversationId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -165,7 +178,7 @@
     },
     "Post": {
       "title": "Post",
-      "description": "Friendship Space & Private Gallery post (photos, videos, status updates, memories).",
+      "description": "Friendship Space & Private Gallery post.",
       "type": "object",
       "properties": {
         "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -187,7 +200,7 @@
     },
     "MediaItem": {
       "title": "MediaItem",
-      "description": "Media asset index entry linked to a post.",
+      "description": "Media asset index entry.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -200,7 +213,7 @@
     },
     "Comment": {
       "title": "Comment",
-      "description": "Comment on a gallery/feed post or announcement.",
+      "description": "Comment on post or announcement.",
       "type": "object",
       "properties": {
         "targetType": { "type": "string", "enum": ["post", "announcement"] },
@@ -225,7 +238,7 @@
     },
     "Announcement": {
       "title": "Announcement",
-      "description": "Admin notice or pinned circle announcement.",
+      "description": "Admin notice or pinned announcement.",
       "type": "object",
       "properties": {
         "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -265,7 +278,7 @@
       "properties": {
         "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "type": { "type": "string", "enum": ["message", "announcement", "event", "comment", "approval", "admin", "login", "story", "game", "study", "poll"] },
+        "type": { "type": "string", "enum": ["message", "announcement", "event", "comment", "approval", "admin", "login", "story", "game", "study", "poll", "call", "celebration", "workspace", "xp"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 140 },
         "body": { "type": "string", "minLength": 1, "maxLength": 300 },
         "linkTab": { "type": "string", "maxLength": 40 },
@@ -276,12 +289,12 @@
     },
     "Report": {
       "title": "Report",
-      "description": "Member-submitted content moderation report.",
+      "description": "Member-submitted moderation report.",
       "type": "object",
       "properties": {
         "reporterId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "reporterName": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "targetType": { "type": "string", "enum": ["post", "comment", "message", "member", "story", "room"] },
+        "targetType": { "type": "string", "enum": ["post", "comment", "message", "member", "story", "room", "workspace", "call"] },
         "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "reason": { "type": "string", "minLength": 3, "maxLength": 500 },
         "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
@@ -293,7 +306,7 @@
     },
     "PlatformSettings": {
       "title": "PlatformSettings",
-      "description": "Global circle settings controlled by Admin.",
+      "description": "Global circle settings and V3 feature controls managed by Admin.",
       "type": "object",
       "properties": {
         "circleName": { "type": "string", "minLength": 1, "maxLength": 64 },
@@ -304,6 +317,9 @@
         "maintenanceMode": { "type": "boolean" },
         "allowStoryUploads": { "type": "boolean" },
         "allowRoomsCreation": { "type": "boolean" },
+        "disabledModules": { "type": "array" },
+        "lastBackupAt": { "type": "string", "format": "date-time" },
+        "lastBackupBy": { "type": "string", "maxLength": 128 },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -311,7 +327,7 @@
     },
     "Story": {
       "title": "Story",
-      "description": "24-hour ephemeral friend story with privacy and viewer tracking.",
+      "description": "24-hour ephemeral friend story.",
       "type": "object",
       "properties": {
         "authorId": { "type": "string" },
@@ -344,7 +360,7 @@
     },
     "Room": {
       "title": "Room",
-      "description": "Topic or private friend room with creator member and permission management.",
+      "description": "Topic or private friend room.",
       "type": "object",
       "properties": {
         "name": { "type": "string" },
@@ -383,7 +399,7 @@
     },
     "Poll": {
       "title": "Poll",
-      "description": "Circle voting poll supporting standard and anonymous voting.",
+      "description": "Circle voting poll.",
       "type": "object",
       "properties": {
         "creatorId": { "type": "string" },
@@ -468,7 +484,7 @@
     },
     "StudyGoal": {
       "title": "StudyGoal",
-      "description": "Daily study goal and subject task progress.",
+      "description": "Daily study goal.",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
@@ -486,7 +502,7 @@
     },
     "StudySession": {
       "title": "StudySession",
-      "description": "Logged focus study session for streaks and group productivity.",
+      "description": "Logged focus study session.",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
@@ -501,7 +517,7 @@
     },
     "LoginLog": {
       "title": "LoginLog",
-      "description": "Member sign-in activity record for security visibility.",
+      "description": "Member sign-in activity record.",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
@@ -525,6 +541,291 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorUid", "actorName", "action", "target", "details", "createdAt"]
+    },
+    "UniverseRoom": {
+      "title": "UniverseRoom",
+      "description": "Interactive virtual personal room in MA² Universe.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "environment": { "type": "string", "enum": ["nebula", "cyberloft", "aurora_cabin", "zen_garden", "obsidian_lounge"] },
+        "ambientMood": { "type": "string", "maxLength": 48 },
+        "welcomeNote": { "type": "string", "maxLength": 240 },
+        "musicLabel": { "type": "string", "maxLength": 80 },
+        "visitorCount": { "type": "number" },
+        "isOpen": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "ownerName", "title", "environment", "ambientMood", "welcomeNote", "musicLabel", "visitorCount", "isOpen", "createdAt", "updatedAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "WebRTC private voice/video call or group meeting room.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "callType": { "type": "string", "enum": ["voice", "video", "group"] },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "participantIds": { "type": "array" },
+        "invitedUids": { "type": "array" },
+        "participantNames": { "type": "array" },
+        "screenShareUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["ringing", "active", "ended"] },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "endedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "callType", "hostUid", "hostName", "participantIds", "invitedUids", "participantNames", "screenShareUid", "status", "startedAt", "createdAt", "updatedAt"]
+    },
+    "CallParticipant": {
+      "title": "CallParticipant",
+      "description": "Live call participant media state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "avatarUrl": { "type": "string", "maxLength": 350000 },
+        "muted": { "type": "boolean" },
+        "cameraOff": { "type": "boolean" },
+        "screenSharing": { "type": "boolean" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "avatarUrl", "muted", "cameraOff", "screenSharing", "joinedAt", "updatedAt"]
+    },
+    "CallSignal": {
+      "title": "CallSignal",
+      "description": "WebRTC offer/answer/ICE signaling packet.",
+      "type": "object",
+      "properties": {
+        "callId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["offer", "answer", "candidate"] },
+        "payload": { "type": "string", "minLength": 2, "maxLength": 16000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callId", "fromUid", "toUid", "kind", "payload", "createdAt"]
+    },
+    "WorkspaceDoc": {
+      "title": "WorkspaceDoc",
+      "description": "Shared collaborative document, note, whiteboard, or file.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "docType": { "type": "string", "enum": ["document", "note", "whiteboard", "file"] },
+        "content": { "type": "string", "maxLength": 30000 },
+        "sharedFileUrl": { "type": "string", "maxLength": 650000 },
+        "sharedFileName": { "type": "string", "maxLength": 160 },
+        "visibility": { "type": "string", "enum": ["circle", "restricted"] },
+        "allowedUids": { "type": "array" },
+        "editorUids": { "type": "array" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "version": { "type": "number" },
+        "lastEditedByName": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "docType", "content", "sharedFileUrl", "sharedFileName", "visibility", "allowedUids", "editorUids", "ownerUid", "ownerName", "version", "lastEditedByName", "createdAt", "updatedAt"]
+    },
+    "WorkspaceVersion": {
+      "title": "WorkspaceVersion",
+      "description": "Immutable snapshot of a workspace document.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "version": { "type": "number" },
+        "content": { "type": "string", "maxLength": 30000 },
+        "savedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "savedByName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "summary": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "version", "content", "savedByUid", "savedByName", "summary", "createdAt"]
+    },
+    "WorkspaceStroke": {
+      "title": "WorkspaceStroke",
+      "description": "Collaborative whiteboard vector stroke.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "color": { "type": "string", "maxLength": 24 },
+        "width": { "type": "number" },
+        "tool": { "type": "string", "enum": ["pen", "highlighter", "rect", "line"] },
+        "points": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "authorUid", "color", "width", "tool", "points", "createdAt"]
+    },
+    "WorkspaceTask": {
+      "title": "WorkspaceTask",
+      "description": "Shared task assignment inside MA² Workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "assigneeUid": { "type": "string", "maxLength": 128 },
+        "assigneeName": { "type": "string", "maxLength": 64 },
+        "creatorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "done"] },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "title", "assigneeUid", "assigneeName", "creatorUid", "status", "dueDate", "createdAt", "updatedAt"]
+    },
+    "GamificationProfile": {
+      "title": "GamificationProfile",
+      "description": "Member XP, level, monthly points, badges, and unlockable decorations.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "totalXp": { "type": "number" },
+        "monthlyXp": { "type": "number" },
+        "monthKey": { "type": "string", "maxLength": 10 },
+        "level": { "type": "number" },
+        "streakDays": { "type": "number" },
+        "unlockedBadges": { "type": "array" },
+        "unlockedDecorations": { "type": "array" },
+        "lastClaimId": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "username", "totalXp", "monthlyXp", "monthKey", "level", "streakDays", "unlockedBadges", "unlockedDecorations", "lastClaimId", "updatedAt"]
+    },
+    "XpClaim": {
+      "title": "XpClaim",
+      "description": "Immutable single-claim receipt preventing duplicate XP rewards.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actionKey": { "type": "string", "minLength": 3, "maxLength": 96 },
+        "category": { "type": "string", "enum": ["daily", "weekly", "badge", "competition", "activity"] },
+        "xpAwarded": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "periodKey": { "type": "string", "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "actionKey", "category", "xpAwarded", "title", "periodKey", "createdAt"]
+    },
+    "CelebrationItem": {
+      "title": "CelebrationItem",
+      "description": "Birthday greeting card, anniversary milestone, or group celebration post.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "recipientName": { "type": "string", "maxLength": 64 },
+        "kind": { "type": "string", "enum": ["birthday", "anniversary", "milestone", "countdown"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "cardTheme": { "type": "string", "enum": ["sapphire", "violet", "gold", "rose", "emerald"] },
+        "targetDate": { "type": "string", "maxLength": 32 },
+        "reactions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorName", "recipientUid", "recipientName", "kind", "title", "message", "cardTheme", "targetDate", "reactions", "createdAt", "updatedAt"]
+    },
+    "MusicPlaylist": {
+      "title": "MusicPlaylist",
+      "description": "Shared circle playlist and synchronized group listening room.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "mood": { "type": "string", "maxLength": 40 },
+        "creatorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "tracks": { "type": "array" },
+        "isListeningRoom": { "type": "boolean" },
+        "nowPlayingIndex": { "type": "number" },
+        "isPlaying": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "mood", "creatorUid", "creatorName", "tracks", "isListeningRoom", "nowPlayingIndex", "isPlaying", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "MemoryPin": {
+      "title": "MemoryPin",
+      "description": "Voluntary location-tagged group memory pin on MA² Memory Map.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "authorUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "caption": { "type": "string", "maxLength": 800 },
+        "placeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "collectionName": { "type": "string", "maxLength": 60 },
+        "memoryDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "mediaUrl": { "type": "string", "maxLength": 650000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorName", "authorUsername", "title", "caption", "placeName", "lat", "lng", "collectionName", "memoryDate", "mediaUrl", "createdAt", "updatedAt"]
+    },
+    "AppreciationNote": {
+      "title": "AppreciationNote",
+      "description": "Member appreciation wall shoutout.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "badge": { "type": "string", "maxLength": 40 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "reactions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "fromName", "toUid", "toName", "badge", "message", "reactions", "createdAt"]
+    },
+    "SuggestionItem": {
+      "title": "SuggestionItem",
+      "description": "Community suggestion box entry with optional anonymity.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayAuthor": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "anonymous": { "type": "boolean" },
+        "category": { "type": "string", "enum": ["feature", "event", "vibe", "other"] },
+        "text": { "type": "string", "minLength": 3, "maxLength": 600 },
+        "upvotes": { "type": "number" },
+        "upvoterUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["open", "planned", "done"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "displayAuthor", "anonymous", "category", "text", "upvotes", "upvoterUids", "status", "createdAt", "updatedAt"]
+    },
+    "BucketListItem": {
+      "title": "BucketListItem",
+      "description": "Shared circle bucket list goal or milestone.",
+      "type": "object",
+      "properties": {
+        "creatorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 40 },
+        "completed": { "type": "boolean" },
+        "supporterUids": { "type": "array" },
+        "targetDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorUid", "creatorName", "title", "category", "completed", "supporterUids", "targetDate", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -533,7 +834,7 @@
     "/profiles/{uid}": { "schema": { "$ref": "#/entities/Profile" }, "description": "Circle member profiles without PII." },
     "/profiles/{uid}/private/{docId}": { "schema": { "$ref": "#/entities/PrivateAccountInfo" }, "description": "Isolated PII document." },
     "/memberships/{uid}": { "schema": { "$ref": "#/entities/Membership" }, "description": "Membership approval status and role records." },
-    "/invitations/{code}": { "schema": { "$ref": "#/entities/Invitation" }, "description": "Admin-generated revocable invitation codes." },
+    "/invitations/{code}": { "schema": { "$ref": "#/entities/Invitation" }, "description": "Admin-generated revocable and expirable invitation codes." },
     "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "Private direct and group conversations." },
     "/conversations/{conversationId}/members/{uid}": { "schema": { "$ref": "#/entities/ConversationMember" }, "description": "Participant typing and read-receipt state." },
     "/conversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/Message" }, "description": "Messages belonging to a conversation." },
@@ -559,6 +860,22 @@
     "/study_goals/{goalId}": { "schema": { "$ref": "#/entities/StudyGoal" }, "description": "Member daily study goals." },
     "/study_sessions/{sessionId}": { "schema": { "$ref": "#/entities/StudySession" }, "description": "Focus study session logs." },
     "/login_logs/{logId}": { "schema": { "$ref": "#/entities/LoginLog" }, "description": "Member login activity stream." },
-    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Admin security audit trail." }
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Admin security audit trail." },
+    "/universe_rooms/{roomId}": { "schema": { "$ref": "#/entities/UniverseRoom" }, "description": "Personal interactive rooms in MA² Universe." },
+    "/calls/{callId}": { "schema": { "$ref": "#/entities/CallSession" }, "description": "MA² Connect voice/video call sessions and history." },
+    "/calls/{callId}/participants/{uid}": { "schema": { "$ref": "#/entities/CallParticipant" }, "description": "Call participant controls." },
+    "/calls/{callId}/signals/{signalId}": { "schema": { "$ref": "#/entities/CallSignal" }, "description": "WebRTC signaling packets." },
+    "/workspaces/{workspaceId}": { "schema": { "$ref": "#/entities/WorkspaceDoc" }, "description": "Shared documents, notes, whiteboards, and files." },
+    "/workspaces/{workspaceId}/versions/{versionId}": { "schema": { "$ref": "#/entities/WorkspaceVersion" }, "description": "Document version snapshots." },
+    "/workspaces/{workspaceId}/strokes/{strokeId}": { "schema": { "$ref": "#/entities/WorkspaceStroke" }, "description": "Whiteboard strokes." },
+    "/workspace_tasks/{taskId}": { "schema": { "$ref": "#/entities/WorkspaceTask" }, "description": "Shared task assignments." },
+    "/gamification_profiles/{uid}": { "schema": { "$ref": "#/entities/GamificationProfile" }, "description": "XP, levels, badges, and unlockable frames." },
+    "/xp_claims/{claimId}": { "schema": { "$ref": "#/entities/XpClaim" }, "description": "Immutable anti-duplicate XP claim receipts." },
+    "/celebrations/{celebrationId}": { "schema": { "$ref": "#/entities/CelebrationItem" }, "description": "Greeting cards, birthdays, and celebrations." },
+    "/playlists/{playlistId}": { "schema": { "$ref": "#/entities/MusicPlaylist" }, "description": "Shared music playlists and listening rooms." },
+    "/memory_pins/{pinId}": { "schema": { "$ref": "#/entities/MemoryPin" }, "description": "Voluntary location memory pins." },
+    "/appreciations/{itemId}": { "schema": { "$ref": "#/entities/AppreciationNote" }, "description": "Member appreciation wall." },
+    "/suggestions/{itemId}": { "schema": { "$ref": "#/entities/SuggestionItem" }, "description": "Optional-anonymous circle suggestion box." },
+    "/bucket_list/{itemId}": { "schema": { "$ref": "#/entities/BucketListItem" }, "description": "Shared bucket list & group goals." }
   }
 }

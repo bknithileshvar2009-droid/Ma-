@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  Timestamp,
   addDoc,
   collection,
   deleteDoc,
@@ -11,6 +12,7 @@ import {
 } from 'firebase/firestore';
 import {
   Activity,
+  AlertTriangle,
   Ban,
   Check,
   CheckCircle2,
@@ -21,6 +23,7 @@ import {
   HardDrive,
   KeyRound,
   Link2,
+  QrCode,
   RotateCcw,
   Shield,
   ShieldOff,
@@ -42,6 +45,7 @@ import {
 import type {
   Announcement,
   AuditLog,
+  CallSession,
   CircleEvent,
   CirclePoll,
   CircleRoom,
@@ -54,6 +58,8 @@ import type {
   PlatformSettings,
   Profile,
   StoryItem,
+  SuggestionItem,
+  WorkspaceDoc,
 } from '../types/ma2';
 import { MemberAvatar } from '../components/MemberAvatar';
 
@@ -70,11 +76,30 @@ interface AdminViewProps {
   events: CircleEvent[];
   loginLogs: LoginLog[];
   auditLogs: AuditLog[];
+  workspaces?: WorkspaceDoc[];
+  calls?: CallSession[];
+  suggestions?: SuggestionItem[];
   settings: PlatformSettings | null;
   onNavigate: (tab: NavSection) => void;
 }
 
 type AdminTab = 'members' | 'invites' | 'moderation' | 'rooms' | 'security' | 'settings';
+
+const V3_MODULE_TOGGLES: Array<{ id: string; label: string }> = [
+  { id: 'universe', label: 'MA² Universe' },
+  { id: 'connect', label: 'MA² Connect (Calls)' },
+  { id: 'workspace', label: 'MA² Workspace' },
+  { id: 'vibes', label: 'MA² Vibes (Music)' },
+  { id: 'celebrations', label: 'MA² Celebrations' },
+  { id: 'map', label: 'MA² Memory Map' },
+  { id: 'community', label: 'MA² Social Wall' },
+  { id: 'gamification', label: 'Gamification & XP' },
+  { id: 'randomizer', label: 'Randomizer Tools' },
+  { id: 'assistant', label: 'MA² AI Control' },
+  { id: 'archive', label: 'MA² Archive' },
+  { id: 'games', label: 'Gaming Zone' },
+  { id: 'study', label: 'Study Zone' },
+];
 
 export function AdminView({
   currentUser,
@@ -89,6 +114,9 @@ export function AdminView({
   events,
   loginLogs,
   auditLogs,
+  workspaces = [],
+  calls = [],
+  suggestions = [],
   settings,
   onNavigate,
 }: AdminViewProps) {
@@ -101,6 +129,7 @@ export function AdminView({
   const [inviteNote, setInviteNote] = useState('');
   const [intendedEmail, setIntendedEmail] = useState('');
   const [maxUses, setMaxUses] = useState(1);
+  const [expiryHours, setExpiryHours] = useState<number>(168); // 7 days default, 0 = never
 
   // Settings form
   const [circleName, setCircleName] = useState(settings?.circleName || 'MA²');
@@ -116,6 +145,9 @@ export function AdminView({
   );
   const [allowRoomsCreation, setAllowRoomsCreation] = useState(
     settings?.allowRoomsCreation ?? true,
+  );
+  const [disabledModules, setDisabledModules] = useState<string[]>(
+    settings?.disabledModules || [],
   );
   const [settingsSaved, setSettingsSaved] = useState('');
 
@@ -173,6 +205,10 @@ export function AdminView({
     const code = generateInviteCode();
     setBusyId('create-invite');
     try {
+      const expiresAt =
+        expiryHours > 0
+          ? Timestamp.fromMillis(Date.now() + expiryHours * 3600 * 1000)
+          : null;
       await setDoc(doc(db, 'invitations', code), {
         code,
         createdBy: currentUser.uid,
@@ -181,10 +217,15 @@ export function AdminView({
         maxUses: Math.min(50, Math.max(1, Number(maxUses) || 1)),
         usesCount: 0,
         revoked: false,
+        expiresAt,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      recordAudit('create_invite', code, `Max uses: ${maxUses} · ${inviteNote || 'General'}`);
+      recordAudit(
+        'create_invite',
+        code,
+        `Max uses: ${maxUses} · Expiry: ${expiryHours > 0 ? `${expiryHours}h` : 'Never'} · ${inviteNote || 'General'}`,
+      );
       setInviteNote('');
       setIntendedEmail('');
       setMaxUses(1);
@@ -367,15 +408,18 @@ export function AdminView({
         maintenanceMode,
         allowStoryUploads,
         allowRoomsCreation,
+        disabledModules,
+        lastBackupAt: settings?.lastBackupAt || null,
+        lastBackupBy: settings?.lastBackupBy || '',
         updatedBy: currentUser.uid,
         updatedAt: serverTimestamp(),
       });
       recordAudit(
         'update_settings',
         'platform',
-        `Maintenance: ${maintenanceMode}, Stories: ${allowStoryUploads}, Rooms: ${allowRoomsCreation}`,
+        `Maintenance: ${maintenanceMode}, Disabled modules: ${disabledModules.length}`,
       );
-      setSettingsSaved('Platform settings & controls saved.');
+      setSettingsSaved('Platform settings & module controls saved.');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'settings/platform');
     } finally {
@@ -383,7 +427,7 @@ export function AdminView({
     }
   };
 
-  const handleDownloadBackup = () => {
+  const handleDownloadBackup = async () => {
     const snapshot = {
       exportedAt: new Date().toISOString(),
       exportedBy: currentUser.username,
@@ -396,6 +440,9 @@ export function AdminView({
         polls: polls.length,
         announcements: announcements.length,
         events: events.length,
+        workspaces: workspaces.length,
+        calls: calls.length,
+        suggestions: suggestions.length,
       },
       data: {
         profiles: allProfiles,
@@ -404,6 +451,8 @@ export function AdminView({
         events,
         rooms,
         polls,
+        workspaces,
+        suggestions,
         settings,
       },
     };
@@ -411,10 +460,20 @@ export function AdminView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ma2-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `ma2-v3-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    recordAudit('export_backup', 'circle_snapshot', `Exported ${allProfiles.length} profiles`);
+    try {
+      await updateDoc(doc(db, 'settings', 'platform'), {
+        lastBackupAt: serverTimestamp(),
+        lastBackupBy: currentUser.username,
+        updatedBy: currentUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Optional metadata update
+    }
+    recordAudit('export_backup', 'circle_snapshot', `Exported V3 snapshot (${allProfiles.length} profiles)`);
   };
 
   const handleInspectBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -471,9 +530,27 @@ export function AdminView({
 
         <div className="flex items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
           <Shield className="w-4 h-4 text-blue-500" />
-          <span>Admin Centre 2.0</span>
+          <span>Admin Control V3</span>
         </div>
       </div>
+
+      {/* Security Alert Banner */}
+      {(openReportsCount > 0 || allProfiles.some((p) => p.status === 'suspended')) && (
+        <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+          <span className="inline-flex items-center gap-2 font-medium">
+            <AlertTriangle className="w-4 h-4 text-amber-500" />
+            Security Attention: {openReportsCount} open content report(s) ·{' '}
+            {allProfiles.filter((p) => p.status === 'suspended').length} suspended member(s).
+          </span>
+          <button
+            type="button"
+            onClick={() => setTab(openReportsCount > 0 ? 'moderation' : 'members')}
+            className="underline font-semibold"
+          >
+            Review Now
+          </button>
+        </div>
+      )}
 
       {/* TAB 1: MEMBERS & APPROVALS */}
       {tab === 'members' && (
@@ -556,13 +633,26 @@ export function AdminView({
                           {m.displayName} {isSelf && '(You)'}
                         </p>
                         <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                          @{m.username} · Role: {m.role} · Status: {m.status}
+                          ID: MA2-{m.uid.slice(0, 8).toUpperCase()} · @{m.username} · Role: {m.role} · Status: {m.status}
                         </p>
                       </div>
                     </div>
 
-                    {!isSelf && (
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => copyText(`MA2-${m.uid.slice(0, 8).toUpperCase()}`, `id_${m.uid}`)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-xs font-mono text-blue-600 dark:text-blue-300"
+                      >
+                        {copiedCode === `id_${m.uid}` ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        ) : (
+                          <QrCode className="w-3.5 h-3.5" />
+                        )}
+                        Copy ID
+                      </button>
+                      {!isSelf && (
+                        <>
                         {m.status === 'approved' ? (
                           <button
                             type="button"
@@ -613,8 +703,9 @@ export function AdminView({
                           <Trash2 className="w-3.5 h-3.5" />
                           Remove
                         </button>
-                      </div>
-                    )}
+                        </>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -634,7 +725,7 @@ export function AdminView({
               </h2>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <input
                 type="text"
                 maxLength={120}
@@ -651,6 +742,17 @@ export function AdminView({
                 placeholder="Lock to email (optional)"
                 className="px-3.5 py-2.5 rounded-xl ma2-input text-sm"
               />
+              <select
+                value={expiryHours}
+                onChange={(e) => setExpiryHours(Number(e.target.value))}
+                aria-label="Invite expiration"
+                className="px-3.5 py-2.5 rounded-xl ma2-input text-sm"
+              >
+                <option value={24}>Expires in 24h</option>
+                <option value={168}>Expires in 7 days</option>
+                <option value={720}>Expires in 30 days</option>
+                <option value={0}>No Expiration</option>
+              </select>
               <div className="flex items-center gap-2">
                 <input
                   type="number"
@@ -658,7 +760,7 @@ export function AdminView({
                   max={50}
                   value={maxUses}
                   onChange={(e) => setMaxUses(Number(e.target.value))}
-                  className="w-24 px-3 py-2.5 rounded-xl ma2-input text-sm font-mono"
+                  className="w-20 px-3 py-2.5 rounded-xl ma2-input text-sm font-mono"
                   title="Max uses"
                 />
                 <button
@@ -666,7 +768,7 @@ export function AdminView({
                   disabled={busyId === 'create-invite'}
                   className="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white whitespace-nowrap"
                 >
-                  Generate Code
+                  Generate
                 </button>
               </div>
             </div>
@@ -684,6 +786,7 @@ export function AdminView({
               <div className="divide-y divide-slate-200 dark:divide-white/10">
                 {sortedInvites.map((inv) => {
                   const inviteLink = `${window.location.origin}/?invite=${inv.code}`;
+                  const expired = Boolean(inv.expiresAt && inv.expiresAt.toMillis() < Date.now());
                   return (
                     <div
                       key={inv.code}
@@ -699,15 +802,18 @@ export function AdminView({
                           </span>
                           <span
                             className={`text-xs font-mono ${
-                              inv.revoked ? 'text-rose-500' : 'text-emerald-600 dark:text-emerald-400'
+                              inv.revoked || expired ? 'text-rose-500' : 'text-emerald-600 dark:text-emerald-400'
                             }`}
                           >
-                            {inv.revoked ? 'Revoked' : 'Active'}
+                            {inv.revoked ? 'Revoked' : expired ? 'Expired' : 'Active'}
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                           {inv.note || 'General circle invite'}
                           {inv.intendedEmail ? ` · Reserved for ${inv.intendedEmail}` : ''}
+                          {inv.expiresAt
+                            ? ` · Expires ${new Date(inv.expiresAt.toMillis()).toLocaleDateString()}`
+                            : ''}
                         </p>
                       </div>
 
@@ -1151,6 +1257,37 @@ export function AdminView({
                   className="w-4 h-4 accent-amber-500"
                 />
               </label>
+            </div>
+
+            <div className="pt-4 border-t border-slate-200 dark:border-white/10 space-y-2.5">
+              <p className="text-xs font-mono uppercase text-slate-500 dark:text-slate-400">
+                Module Visibility Controls (Toggle enabled modules for members)
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {V3_MODULE_TOGGLES.map((mod) => {
+                  const enabled = !disabledModules.includes(mod.id);
+                  return (
+                    <label
+                      key={mod.id}
+                      className="flex items-center justify-between px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white/50 dark:bg-white/[0.02] text-xs cursor-pointer"
+                    >
+                      <span className="text-slate-700 dark:text-slate-200">{mod.label}</span>
+                      <input
+                        type="checkbox"
+                        checked={enabled}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setDisabledModules((prev) => prev.filter((x) => x !== mod.id));
+                          } else {
+                            setDisabledModules((prev) => Array.from(new Set([...prev, mod.id])));
+                          }
+                        }}
+                        className="w-4 h-4 accent-blue-500"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
             </div>
 
             <button

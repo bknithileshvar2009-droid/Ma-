@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 interface MemberAvatarProps {
   src?: string;
@@ -26,6 +26,11 @@ export function MemberAvatar({
   className = '',
 }: MemberAvatarProps) {
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
+
   const initials = (name || 'M')
     .trim()
     .split(/\s+/)

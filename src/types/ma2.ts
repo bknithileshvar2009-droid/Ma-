@@ -7,25 +7,52 @@ export type ThemePreference = 'dark' | 'light';
 export type AccentPreset = 'sapphire' | 'violet' | 'silver' | 'emerald';
 export type WallpaperPreset = 'nebula' | 'aurora' | 'grid' | 'minimal';
 export type AnimationIntensity = 'full' | 'subtle' | 'reduced';
+export type UniverseEnvironment =
+  | 'nebula'
+  | 'cyberloft'
+  | 'aurora_cabin'
+  | 'zen_garden'
+  | 'obsidian_lounge';
 
 export type NavSection =
-  | 'home'
+  | 'universe'
   | 'feed'
   | 'stories'
   | 'messages'
+  | 'connect'
+  | 'workspace'
   | 'rooms'
+  | 'vibes'
+  | 'celebrations'
+  | 'map'
+  | 'community'
   | 'activity'
   | 'games'
+  | 'gamification'
   | 'study'
-  | 'events'
+  | 'randomizer'
   | 'assistant'
+  | 'archive'
+  | 'home'
   | 'friends'
   | 'gallery'
+  | 'events'
   | 'announcements'
+  | 'digital_id'
   | 'notifications'
   | 'profile'
   | 'settings'
   | 'admin';
+
+export interface AvatarConfig {
+  skinTone: string;
+  hairStyle: 'wave' | 'spiky' | 'bob' | 'buzz' | 'ponytail' | 'hoodie';
+  hairColor: string;
+  outfitColor: string;
+  accessory: 'none' | 'visor' | 'glasses' | 'headphones' | 'halo';
+  mood: 'chill' | 'happy' | 'focused' | 'cosmic';
+  auraColor: string;
+}
 
 export interface Profile {
   uid: string;
@@ -53,6 +80,19 @@ export interface Profile {
   customBadge?: string;
   hiddenWidgets?: string[];
   blockedUids?: string[];
+  // V3 Personal Space, Celebrations, Vibes, Archive & Digital ID
+  avatarConfig?: AvatarConfig;
+  universeTheme?: UniverseEnvironment;
+  universeQuote?: string;
+  universeStatus?: string;
+  universeWidgets?: string[];
+  birthday?: string; // YYYY-MM-DD
+  anniversaryDate?: string; // YYYY-MM-DD
+  musicTaste?: string[];
+  favoriteTrack?: string;
+  favoritePostIds?: string[];
+  unlockedFrames?: string[];
+  activeFrame?: string;
   joinedAt: Timestamp | null;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
@@ -78,6 +118,7 @@ export interface Invitation {
   maxUses: number;
   usesCount: number;
   revoked: boolean;
+  expiresAt?: Timestamp | null;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -198,7 +239,11 @@ export interface AppNotification {
     | 'story'
     | 'game'
     | 'study'
-    | 'poll';
+    | 'poll'
+    | 'call'
+    | 'celebration'
+    | 'workspace'
+    | 'xp';
   title: string;
   body: string;
   linkTab: string;
@@ -210,7 +255,7 @@ export interface ContentReport {
   id: string;
   reporterId: string;
   reporterName: string;
-  targetType: 'post' | 'comment' | 'message' | 'member' | 'story' | 'room';
+  targetType: 'post' | 'comment' | 'message' | 'member' | 'story' | 'room' | 'workspace' | 'call';
   targetId: string;
   reason: string;
   status: 'open' | 'resolved' | 'dismissed';
@@ -228,6 +273,9 @@ export interface PlatformSettings {
   maintenanceMode?: boolean;
   allowStoryUploads?: boolean;
   allowRoomsCreation?: boolean;
+  disabledModules?: string[];
+  lastBackupAt?: Timestamp | null;
+  lastBackupBy?: string;
   updatedBy: string;
   updatedAt: Timestamp | null;
 }
@@ -395,4 +443,241 @@ export interface AuditLog {
   target: string;
   details: string;
   createdAt: Timestamp | null;
+}
+
+// -------------------------------------------------------------------------
+// V3 Interfaces
+// -------------------------------------------------------------------------
+export interface UniverseRoom {
+  id: string;
+  ownerUid: string;
+  ownerName: string;
+  title: string;
+  environment: UniverseEnvironment;
+  ambientMood: string;
+  welcomeNote: string;
+  musicLabel: string;
+  visitorCount: number;
+  isOpen: boolean;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface CallSession {
+  id: string;
+  title: string;
+  callType: 'voice' | 'video' | 'group';
+  hostUid: string;
+  hostName: string;
+  participantIds: string[];
+  invitedUids: string[];
+  participantNames: string[];
+  screenShareUid: string;
+  status: 'ringing' | 'active' | 'ended';
+  startedAt: Timestamp | null;
+  endedAt?: Timestamp | null;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface CallParticipant {
+  uid: string;
+  displayName: string;
+  avatarUrl: string;
+  muted: boolean;
+  cameraOff: boolean;
+  screenSharing: boolean;
+  joinedAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface CallSignal {
+  id: string;
+  callId: string;
+  fromUid: string;
+  toUid: string;
+  kind: 'offer' | 'answer' | 'candidate';
+  payload: string;
+  createdAt: Timestamp | null;
+}
+
+export interface WorkspaceDoc {
+  id: string;
+  title: string;
+  docType: 'document' | 'note' | 'whiteboard' | 'file';
+  content: string;
+  sharedFileUrl: string;
+  sharedFileName: string;
+  visibility: 'circle' | 'restricted';
+  allowedUids: string[];
+  editorUids: string[];
+  ownerUid: string;
+  ownerName: string;
+  version: number;
+  lastEditedByName: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface WorkspaceVersion {
+  id: string;
+  workspaceId: string;
+  version: number;
+  content: string;
+  savedByUid: string;
+  savedByName: string;
+  summary: string;
+  createdAt: Timestamp | null;
+}
+
+export interface WorkspacePoint {
+  x: number;
+  y: number;
+}
+
+export interface WorkspaceStroke {
+  id: string;
+  workspaceId: string;
+  authorUid: string;
+  color: string;
+  width: number;
+  tool: 'pen' | 'highlighter' | 'rect' | 'line';
+  points: WorkspacePoint[];
+  createdAt: Timestamp | null;
+}
+
+export interface WorkspaceTask {
+  id: string;
+  workspaceId: string;
+  title: string;
+  assigneeUid: string;
+  assigneeName: string;
+  creatorUid: string;
+  status: 'todo' | 'in_progress' | 'done';
+  dueDate: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface GamificationProfile {
+  uid: string;
+  displayName: string;
+  username: string;
+  totalXp: number;
+  monthlyXp: number;
+  monthKey: string;
+  level: number;
+  streakDays: number;
+  unlockedBadges: string[];
+  unlockedDecorations: string[];
+  lastClaimId: string;
+  updatedAt: Timestamp | null;
+}
+
+export interface XpClaim {
+  id: string;
+  uid: string;
+  actionKey: string;
+  category: 'daily' | 'weekly' | 'badge' | 'competition' | 'activity';
+  xpAwarded: number;
+  title: string;
+  periodKey: string;
+  createdAt: Timestamp | null;
+}
+
+export interface CelebrationItem {
+  id: string;
+  authorUid: string;
+  authorName: string;
+  recipientUid: string;
+  recipientName: string;
+  kind: 'birthday' | 'anniversary' | 'milestone' | 'countdown';
+  title: string;
+  message: string;
+  cardTheme: 'sapphire' | 'violet' | 'gold' | 'rose' | 'emerald';
+  targetDate: string;
+  reactions: Record<string, string[]>;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  service: 'spotify' | 'youtube_music' | 'apple_music' | 'ambient';
+  externalUrl: string;
+  synthPreset: 'lofi' | 'synthwave' | 'rain' | 'cosmic' | 'arcade';
+  addedByName: string;
+}
+
+export interface MusicPlaylist {
+  id: string;
+  title: string;
+  mood: string;
+  creatorUid: string;
+  creatorName: string;
+  tracks: MusicTrack[];
+  isListeningRoom: boolean;
+  nowPlayingIndex: number;
+  isPlaying: boolean;
+  updatedByUid: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface MemoryPin {
+  id: string;
+  authorUid: string;
+  authorName: string;
+  authorUsername: string;
+  title: string;
+  caption: string;
+  placeName: string;
+  lat: number;
+  lng: number;
+  collectionName: string;
+  memoryDate: string;
+  mediaUrl: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface AppreciationNote {
+  id: string;
+  fromUid: string;
+  fromName: string;
+  toUid: string;
+  toName: string;
+  badge: string;
+  message: string;
+  reactions: Record<string, string[]>;
+  createdAt: Timestamp | null;
+}
+
+export interface SuggestionItem {
+  id: string;
+  authorUid: string;
+  displayAuthor: string;
+  anonymous: boolean;
+  category: 'feature' | 'event' | 'vibe' | 'other';
+  text: string;
+  upvotes: number;
+  upvoterUids: string[];
+  status: 'open' | 'planned' | 'done';
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface BucketListItem {
+  id: string;
+  creatorUid: string;
+  creatorName: string;
+  title: string;
+  category: string;
+  completed: boolean;
+  supporterUids: string[];
+  targetDate: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
 }

@@ -1,24 +1,62 @@
 import { useMemo, useState } from 'react';
-import { addDoc, collection, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { Ban, Flag, MessageSquare, Search, Shield, Sparkles, Users } from 'lucide-react';
+import { addDoc, collection, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  Ban,
+  Check,
+  Copy,
+  Flag,
+  Link2,
+  MessageSquare,
+  PhoneCall,
+  QrCode,
+  Search,
+  Shield,
+  Sparkles,
+  UserPlus,
+  Users,
+  Video,
+} from 'lucide-react';
 import { OperationType, db, handleFirestoreError, toMillis } from '../lib/firebase';
-import type { Profile } from '../types/ma2';
+import type { NavSection, Profile } from '../types/ma2';
 import { MemberAvatar } from '../components/MemberAvatar';
 
 interface FriendsViewProps {
   currentUser: Profile;
+  isAdmin?: boolean;
   friends: Profile[];
   onStartDirectChat: (friend: Profile) => Promise<void>;
+  onStartCall?: (opts: {
+    title: string;
+    callType: 'voice' | 'video' | 'group';
+    inviteeUids: string[];
+  }) => Promise<void>;
+  onNavigate?: (tab: NavSection) => void;
 }
 
 type FilterMode = 'all' | 'online' | 'admins';
 
-export function FriendsView({ currentUser, friends, onStartDirectChat }: FriendsViewProps) {
+export function formatMa2MemberId(uid: string): string {
+  return `MA2-${uid.slice(0, 8).toUpperCase()}`;
+}
+
+export function FriendsView({
+  currentUser,
+  isAdmin = false,
+  friends,
+  onStartDirectChat,
+  onStartCall,
+  onNavigate,
+}: FriendsViewProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
   const [reportingMember, setReportingMember] = useState<Profile | null>(null);
   const [reportReason, setReportReason] = useState('');
   const [reportSent, setReportSent] = useState(false);
+
+  const [copiedKey, setCopiedKey] = useState('');
+  const [quickInviteNote, setQuickInviteNote] = useState('');
+  const [generatedLink, setGeneratedLink] = useState('');
+  const [generatingInvite, setGeneratingInvite] = useState(false);
 
   const blockedSet = useMemo(() => new Set(currentUser.blockedUids || []), [currentUser.blockedUids]);
 
@@ -27,12 +65,51 @@ export function FriendsView({ currentUser, friends, onStartDirectChat }: Friends
     if (filter === 'admins' && f.role !== 'admin') return false;
     const q = search.trim().toLowerCase();
     if (!q) return true;
+    const memberId = formatMa2MemberId(f.uid).toLowerCase();
     return (
       f.displayName.toLowerCase().includes(q) ||
       f.username.toLowerCase().includes(q) ||
+      memberId.includes(q) ||
       f.bio.toLowerCase().includes(q)
     );
   });
+
+  const copyText = (val: string, key: string) => {
+    void navigator.clipboard.writeText(val);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(''), 1600);
+  };
+
+  const handleQuickCreateInviteLink = async () => {
+    if (!isAdmin) return;
+    setGeneratingInvite(true);
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = 'MA2-';
+    for (let i = 0; i < 6; i += 1) {
+      code += chars[Math.floor(Math.random() * chars.length)];
+    }
+    try {
+      await setDoc(doc(db, 'invitations', code), {
+        code,
+        createdBy: currentUser.uid,
+        note: quickInviteNote.trim().slice(0, 120) || `Shared by ${currentUser.displayName}`,
+        intendedEmail: '',
+        maxUses: 1,
+        usesCount: 0,
+        revoked: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      const url = `${window.location.origin}/?invite=${code}`;
+      setGeneratedLink(url);
+      setQuickInviteNote('');
+      copyText(url, 'quick_invite');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `invitations/${code}`);
+    } finally {
+      setGeneratingInvite(false);
+    }
+  };
 
   const toggleBlock = async (targetUid: string) => {
     if (targetUid === currentUser.uid) return;
@@ -76,8 +153,105 @@ export function FriendsView({ currentUser, friends, onStartDirectChat }: Friends
     }
   };
 
+  const portalLink = `${window.location.origin}/`;
+
   return (
     <div className="space-y-6">
+      {/* Invite Link Bar */}
+      <section className="ma2-glass rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Link2 className="w-4 h-4 text-blue-500" />
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              Invite Friends to MA²
+            </h2>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {isAdmin
+              ? 'Generate a one-click invitation link with a verified code to onboard a new friend.'
+              : 'Share the private MA² portal link with invited friends or open Digital IDs to view member passes.'}
+          </p>
+        </div>
+
+        {isAdmin ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              maxLength={80}
+              value={quickInviteNote}
+              onChange={(e) => setQuickInviteNote(e.target.value)}
+              placeholder="Friend's name (optional)"
+              className="px-3 py-2 rounded-xl ma2-input text-xs w-44"
+            />
+            <button
+              type="button"
+              disabled={generatingInvite}
+              onClick={() => void handleQuickCreateInviteLink()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-medium"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              {generatingInvite ? 'Creating...' : 'Create & Copy Invite Link'}
+            </button>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('admin')}
+                className="px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 text-xs text-slate-700 dark:text-slate-200"
+              >
+                Manage All Invites
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => copyText(portalLink, 'portal_link')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
+            >
+              {copiedKey === 'portal_link' ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Link2 className="w-3.5 h-3.5" />
+              )}
+              {copiedKey === 'portal_link' ? 'Portal Link Copied' : 'Copy Circle Link'}
+            </button>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('digital_id')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200"
+              >
+                <QrCode className="w-3.5 h-3.5 text-blue-500" />
+                Digital IDs
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {generatedLink && (
+        <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+              Active Invite Link Created &amp; Copied
+            </p>
+            <p className="text-xs font-mono text-slate-700 dark:text-slate-200 truncate">
+              {generatedLink}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => copyText(generatedLink, 'quick_invite')}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium"
+          >
+            {copiedKey === 'quick_invite' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            Copy Link
+          </button>
+        </div>
+      )}
+
+      {/* Search & Filter */}
       <div className="ma2-glass rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="relative flex-1 max-w-md">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -85,7 +259,7 @@ export function FriendsView({ currentUser, friends, onStartDirectChat }: Friends
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search approved friends by name, @username, or bio..."
+            placeholder="Search by name, @username, MA2 ID, or bio..."
             className="w-full pl-10 pr-4 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
           />
         </div>
@@ -136,6 +310,8 @@ export function FriendsView({ currentUser, friends, onStartDirectChat }: Friends
               : 'Founding';
             const isSelf = friend.uid === currentUser.uid;
             const isBlocked = blockedSet.has(friend.uid);
+            const memberId = formatMa2MemberId(friend.uid);
+
             return (
               <div
                 key={friend.uid}
@@ -153,7 +329,7 @@ export function FriendsView({ currentUser, friends, onStartDirectChat }: Friends
                       />
                       <div className="min-w-0">
                         <p className="font-display text-base font-semibold text-slate-900 dark:text-white truncate">
-                          {friend.displayName}
+                          {friend.displayName} {isSelf && '(You)'}
                         </p>
                         <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
                           @{friend.username}
@@ -167,6 +343,26 @@ export function FriendsView({ currentUser, friends, onStartDirectChat }: Friends
                         Admin
                       </span>
                     )}
+                  </div>
+
+                  {/* Publicly visible MA² ID inside circle */}
+                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-slate-100/80 dark:bg-black/30 border border-slate-200 dark:border-white/10">
+                    <span className="text-[11px] font-mono text-blue-600 dark:text-blue-300 font-semibold">
+                      ID: {memberId}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyText(memberId, `id_${friend.uid}`)}
+                      className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                      aria-label={`Copy ${friend.displayName} ID`}
+                    >
+                      {copiedKey === `id_${friend.uid}` ? (
+                        <Check className="w-3 h-3 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>{copiedKey === `id_${friend.uid}` ? 'Copied' : 'Copy'}</span>
+                    </button>
                   </div>
 
                   {friend.customBadge && (
@@ -207,6 +403,40 @@ export function FriendsView({ currentUser, friends, onStartDirectChat }: Friends
                         <MessageSquare className="w-3.5 h-3.5" />
                         Message
                       </button>
+                      {onStartCall && !isBlocked && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onStartCall({
+                                title: `${currentUser.displayName.split(' ')[0]} & ${friend.displayName.split(' ')[0]}`,
+                                callType: 'voice',
+                                inviteeUids: [friend.uid],
+                              })
+                            }
+                            aria-label={`Voice call ${friend.displayName}`}
+                            title="Voice call"
+                            className="px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 transition-colors"
+                          >
+                            <PhoneCall className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onStartCall({
+                                title: `${currentUser.displayName.split(' ')[0]} & ${friend.displayName.split(' ')[0]}`,
+                                callType: 'video',
+                                inviteeUids: [friend.uid],
+                              })
+                            }
+                            aria-label={`Video call ${friend.displayName}`}
+                            title="Video call"
+                            className="px-3 py-2 rounded-xl border border-blue-500/35 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-300 transition-colors"
+                          >
+                            <Video className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => void toggleBlock(friend.uid)}

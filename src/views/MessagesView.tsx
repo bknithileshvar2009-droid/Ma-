@@ -3,6 +3,7 @@ import {
   addDoc,
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -24,6 +25,7 @@ import {
   ImagePlus,
   MessageSquarePlus,
   Mic,
+  PhoneCall,
   Pin,
   PinOff,
   Reply,
@@ -34,6 +36,7 @@ import {
   Square,
   Trash2,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -62,6 +65,11 @@ interface MessagesViewProps {
   notifications: AppNotification[];
   activeConversationId: string | null;
   onSelectConversation: (id: string | null) => void;
+  onStartCall?: (opts: {
+    title: string;
+    callType: 'voice' | 'video' | 'group';
+    inviteeUids: string[];
+  }) => Promise<void>;
 }
 
 const CHAT_REACTIONS = ['👍', '❤️', '🔥', '😂', '✨', '🎉'];
@@ -73,6 +81,7 @@ export function MessagesView({
   notifications,
   activeConversationId,
   onSelectConversation,
+  onStartCall,
 }: MessagesViewProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [membersState, setMembersState] = useState<ConversationMember[]>([]);
@@ -113,6 +122,8 @@ export function MessagesView({
   const [newChatMode, setNewChatMode] = useState<'direct' | 'group'>('direct');
   const [groupTitle, setGroupTitle] = useState('');
   const [selectedUids, setSelectedUids] = useState<string[]>([]);
+  const [creatingChat, setCreatingChat] = useState(false);
+  const [newChatError, setNewChatError] = useState('');
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const typingTimerRef = useRef<number | null>(null);
@@ -194,20 +205,31 @@ export function MessagesView({
       (snap) => {
         const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }));
         setMessages(list);
-        void setDoc(
-          doc(db, 'conversations', activeConversationId, 'members', currentUser.uid),
-          {
-            uid: currentUser.uid,
-            displayName: currentUser.displayName,
-            isTyping: false,
-            typingAt: serverTimestamp(),
-            lastReadAt: serverTimestamp(),
-            joinedAt: serverTimestamp(),
-          },
-          { merge: true },
-        ).catch(() => {});
+        const memberRef = doc(db, 'conversations', activeConversationId, 'members', currentUser.uid);
+        void getDoc(memberRef)
+          .then((memberSnap) => {
+            if (memberSnap.exists()) {
+              return updateDoc(memberRef, {
+                displayName: currentUser.displayName,
+                isTyping: false,
+                typingAt: serverTimestamp(),
+                lastReadAt: serverTimestamp(),
+              });
+            }
+            return setDoc(memberRef, {
+              uid: currentUser.uid,
+              displayName: currentUser.displayName,
+              isTyping: false,
+              typingAt: serverTimestamp(),
+              lastReadAt: serverTimestamp(),
+              joinedAt: serverTimestamp(),
+            });
+          })
+          .catch(() => {});
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, msgPath),
+      (err) => {
+        setError(err instanceof Error ? err.message : 'Unable to load conversation messages.');
+      },
     );
 
     const memPath = `conversations/${activeConversationId}/members`;
@@ -216,7 +238,7 @@ export function MessagesView({
       (snap) => {
         setMembersState(snap.docs.map((d) => d.data() as ConversationMember));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, memPath),
+      () => {},
     );
 
     return () => {
@@ -363,18 +385,24 @@ export function MessagesView({
         updatedAt: now,
       });
 
-      batch.set(
-        doc(db, 'conversations', activeConversation.id, 'members', currentUser.uid),
-        {
+      const ownMemberRef = doc(db, 'conversations', activeConversation.id, 'members', currentUser.uid);
+      if (membersState.some((m) => m.uid === currentUser.uid)) {
+        batch.update(ownMemberRef, {
+          displayName: currentUser.displayName,
+          isTyping: false,
+          typingAt: now,
+          lastReadAt: now,
+        });
+      } else {
+        batch.set(ownMemberRef, {
           uid: currentUser.uid,
           displayName: currentUser.displayName,
           isTyping: false,
           typingAt: now,
           lastReadAt: now,
           joinedAt: now,
-        },
-        { merge: true },
-      );
+        });
+      }
 
       await batch.commit();
 
@@ -640,6 +668,7 @@ export function MessagesView({
   const handleCreateConversation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedUids.length === 0) return;
+    setNewChatError('');
 
     if (newChatMode === 'direct' && selectedUids.length === 1) {
       const targetUid = selectedUids[0];
@@ -658,6 +687,7 @@ export function MessagesView({
       }
     }
 
+    setCreatingChat(true);
     const participantIds = Array.from(new Set([currentUser.uid, ...selectedUids]));
     const firstFriend = friendMap.get(selectedUids[0]);
     const title =
@@ -667,42 +697,47 @@ export function MessagesView({
 
     const convId = makeSafeId('conv');
     const now = serverTimestamp();
-    const batch = writeBatch(db);
-
-    batch.set(doc(db, 'conversations', convId), {
-      type: newChatMode,
-      title: title.slice(0, 80),
-      avatarUrl: '',
-      createdBy: currentUser.uid,
-      participantIds,
-      adminIds: [currentUser.uid],
-      lastMessageText: '',
-      lastMessageSenderId: '',
-      lastMessageAt: now,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    for (const uid of participantIds) {
-      const p = uid === currentUser.uid ? currentUser : friendMap.get(uid);
-      batch.set(doc(db, 'conversations', convId, 'members', uid), {
-        uid,
-        displayName: p?.displayName || 'Member',
-        isTyping: false,
-        typingAt: now,
-        lastReadAt: now,
-        joinedAt: now,
-      });
-    }
 
     try {
-      await batch.commit();
+      // Create parent conversation first so security rules can verify createdBy when creating members
+      await setDoc(doc(db, 'conversations', convId), {
+        type: newChatMode,
+        title: title.slice(0, 80),
+        avatarUrl: '',
+        createdBy: currentUser.uid,
+        participantIds,
+        adminIds: [currentUser.uid],
+        lastMessageText: '',
+        lastMessageSenderId: '',
+        lastMessageAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const memberBatch = writeBatch(db);
+      for (const uid of participantIds) {
+        const p = uid === currentUser.uid ? currentUser : friendMap.get(uid);
+        memberBatch.set(doc(db, 'conversations', convId, 'members', uid), {
+          uid,
+          displayName: p?.displayName || 'Member',
+          isTyping: false,
+          typingAt: now,
+          lastReadAt: now,
+          joinedAt: now,
+        });
+      }
+      await memberBatch.commit();
+
       setNewChatOpen(false);
       setGroupTitle('');
       setSelectedUids([]);
       onSelectConversation(convId);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `conversations/${convId}`);
+      setNewChatError(
+        err instanceof Error ? err.message : 'Unable to open conversation. Please try again.',
+      );
+    } finally {
+      setCreatingChat(false);
     }
   };
 
@@ -889,6 +924,52 @@ export function MessagesView({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {onStartCall && (() => {
+                  const info = getConversationDisplay(activeConversation);
+                  const invitees = activeConversation.participantIds.filter(
+                    (id) => id !== currentUser.uid,
+                  );
+                  if (invitees.length === 0 || info.isBlocked) return null;
+                  const callTitle =
+                    activeConversation.type === 'group'
+                      ? activeConversation.title
+                      : `${currentUser.displayName.split(' ')[0]} & ${info.title.split(' ')[0]}`;
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onStartCall({
+                            title: callTitle,
+                            callType: 'voice',
+                            inviteeUids: invitees,
+                          })
+                        }
+                        title="Start Voice Call"
+                        aria-label="Start Voice Call"
+                        className="p-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 transition-colors"
+                      >
+                        <PhoneCall className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onStartCall({
+                            title: callTitle,
+                            callType: activeConversation.type === 'group' ? 'group' : 'video',
+                            inviteeUids: invitees,
+                          })
+                        }
+                        title="Start Video Call"
+                        aria-label="Start Video Call"
+                        className="p-2 rounded-xl border border-blue-500/35 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-300 transition-colors"
+                      >
+                        <Video className="w-4 h-4" />
+                      </button>
+                    </>
+                  );
+                })()}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -1459,12 +1540,18 @@ export function MessagesView({
                 })}
             </div>
 
+            {newChatError && (
+              <p className="text-xs px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-500">
+                {newChatError}
+              </p>
+            )}
+
             <button
               type="submit"
-              disabled={selectedUids.length === 0}
+              disabled={creatingChat || selectedUids.length === 0}
               className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-medium"
             >
-              Open Conversation
+              {creatingChat ? 'Opening...' : 'Open Conversation'}
             </button>
           </form>
         </div>

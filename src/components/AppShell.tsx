@@ -1,21 +1,33 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
+  Archive,
+  Award,
   Bell,
   BookOpen,
   Bot,
+  Cake,
   Calendar,
   ChevronLeft,
   ChevronRight,
   CircleDot,
+  Dices,
   DoorOpen,
+  FileText,
   Gamepad2,
+  Globe,
+  HeartHandshake,
   Home,
   Images,
+  MapPin,
   Megaphone,
   Menu,
   MessageSquare,
   Moon,
+  Music,
+  PhoneCall,
+  PhoneOff,
+  QrCode,
   Settings,
   ShieldAlert,
   Sparkles,
@@ -25,7 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePersonalization } from '../lib/personalization';
-import type { NavSection, Profile } from '../types/ma2';
+import type { CallSession, NavSection, PlatformSettings, Profile } from '../types/ma2';
 import { BrandMark } from './BrandMark';
 import { MemberAvatar } from './MemberAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -38,13 +50,17 @@ interface AppShellProps {
   unreadNotifications: number;
   unreadMessages: number;
   pendingApprovalsCount: number;
+  settings?: PlatformSettings | null;
+  incomingCall?: CallSession | null;
+  onJoinCall?: (callId: string) => void;
+  onDismissCall?: (callId: string) => void;
   children: React.ReactNode;
 }
 
 interface NavItem {
   id: NavSection;
   label: string;
-  group: 'Core' | 'Circle' | 'Zones' | 'Account';
+  group: 'Universe & Core' | 'Social & Circle' | 'Zones & Tools' | 'Identity & Admin';
   icon: typeof Home;
   badge?: number;
 }
@@ -57,41 +73,108 @@ export function AppShell({
   unreadNotifications,
   unreadMessages,
   pendingApprovalsCount,
+  settings,
+  incomingCall,
+  onJoinCall,
+  onDismissCall,
   children,
 }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const { theme, setTheme } = usePersonalization();
 
-  const navItems: NavItem[] = [
-    { id: 'feed', label: 'Friendship Space', group: 'Core', icon: Sparkles },
-    { id: 'stories', label: 'Stories (24h)', group: 'Core', icon: CircleDot },
-    { id: 'messages', label: 'Chat 2.0', group: 'Core', icon: MessageSquare, badge: unreadMessages },
-    { id: 'rooms', label: 'MA² Rooms', group: 'Core', icon: DoorOpen },
-    { id: 'activity', label: 'Live Activity', group: 'Circle', icon: Activity },
-    { id: 'friends', label: 'Friends', group: 'Circle', icon: Users },
-    { id: 'gallery', label: 'Gallery', group: 'Circle', icon: Images },
-    { id: 'events', label: 'Events & Polls', group: 'Circle', icon: Calendar },
-    { id: 'announcements', label: 'Announcements', group: 'Circle', icon: Megaphone },
-    { id: 'games', label: 'Gaming Zone', group: 'Zones', icon: Gamepad2 },
-    { id: 'study', label: 'Study Zone', group: 'Zones', icon: BookOpen },
-    { id: 'assistant', label: 'MA² AI Assistant', group: 'Zones', icon: Bot },
-    { id: 'home', label: 'Brand Showcase', group: 'Zones', icon: Home },
+  // Gentle non-blocking two-tone chime while an incoming call is ringing
+  useEffect(() => {
+    if (!incomingCall) return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const playChime = () => {
+      try {
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(660, now);
+        osc.frequency.setValueAtTime(880, now + 0.16);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(0.06, now + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.45);
+        window.setTimeout(() => void ctx.close().catch(() => {}), 550);
+      } catch {
+        // Autoplay policy until first user gesture
+      }
+    };
+
+    playChime();
+    const intervalId = window.setInterval(playChime, 4500);
+    return () => window.clearInterval(intervalId);
+  }, [incomingCall?.id]);
+
+  const disabledSet = new Set(settings?.disabledModules || []);
+
+  const rawNavItems: NavItem[] = [
+    { id: 'universe', label: 'MA² Universe', group: 'Universe & Core', icon: Globe },
+    { id: 'feed', label: 'Friendship Space', group: 'Universe & Core', icon: Sparkles },
+    { id: 'stories', label: 'Stories (24h)', group: 'Universe & Core', icon: CircleDot },
+    {
+      id: 'messages',
+      label: 'Chat 2.0',
+      group: 'Universe & Core',
+      icon: MessageSquare,
+      badge: unreadMessages,
+    },
+    {
+      id: 'connect',
+      label: 'MA² Connect',
+      group: 'Universe & Core',
+      icon: PhoneCall,
+      badge: incomingCall ? 1 : 0,
+    },
+    { id: 'workspace', label: 'Workspace', group: 'Universe & Core', icon: FileText },
+    { id: 'rooms', label: 'MA² Rooms', group: 'Universe & Core', icon: DoorOpen },
+
+    { id: 'vibes', label: 'MA² Vibes', group: 'Social & Circle', icon: Music },
+    { id: 'celebrations', label: 'Celebrations', group: 'Social & Circle', icon: Cake },
+    { id: 'map', label: 'Memory Map', group: 'Social & Circle', icon: MapPin },
+    { id: 'community', label: 'Social Wall', group: 'Social & Circle', icon: HeartHandshake },
+    { id: 'activity', label: 'Live Activity', group: 'Social & Circle', icon: Activity },
+    { id: 'friends', label: 'Friends', group: 'Social & Circle', icon: Users },
+    { id: 'gallery', label: 'Gallery', group: 'Social & Circle', icon: Images },
+    { id: 'events', label: 'Events & Polls', group: 'Social & Circle', icon: Calendar },
+    { id: 'announcements', label: 'Announcements', group: 'Social & Circle', icon: Megaphone },
+
+    { id: 'gamification', label: 'XP & Badges', group: 'Zones & Tools', icon: Award },
+    { id: 'games', label: 'Gaming Zone', group: 'Zones & Tools', icon: Gamepad2 },
+    { id: 'study', label: 'Study Zone', group: 'Zones & Tools', icon: BookOpen },
+    { id: 'randomizer', label: 'Randomizer', group: 'Zones & Tools', icon: Dices },
+    { id: 'assistant', label: 'MA² AI Control', group: 'Zones & Tools', icon: Bot },
+    { id: 'archive', label: 'MA² Archive', group: 'Zones & Tools', icon: Archive },
+    { id: 'home', label: 'Brand Showcase', group: 'Zones & Tools', icon: Home },
+
+    { id: 'digital_id', label: 'MA² Digital ID', group: 'Identity & Admin', icon: QrCode },
     {
       id: 'notifications',
       label: 'Notifications',
-      group: 'Account',
+      group: 'Identity & Admin',
       icon: Bell,
       badge: unreadNotifications,
     },
-    { id: 'profile', label: 'Profile 2.0', group: 'Account', icon: UserIcon },
-    { id: 'settings', label: 'Personalize & Security', group: 'Account', icon: Settings },
+    { id: 'profile', label: 'Profile', group: 'Identity & Admin', icon: UserIcon },
+    { id: 'settings', label: 'Personalize & Security', group: 'Identity & Admin', icon: Settings },
     ...(isAdmin
       ? [
           {
             id: 'admin' as NavSection,
-            label: 'Admin Centre 2.0',
-            group: 'Account' as const,
+            label: 'Admin Control',
+            group: 'Identity & Admin' as const,
             icon: ShieldAlert,
             badge: pendingApprovalsCount,
           },
@@ -99,6 +182,8 @@ export function AppShell({
       : []),
   ];
 
+  const alwaysVisible = new Set<NavSection>(['feed', 'profile', 'settings', 'notifications', 'admin']);
+  const navItems = rawNavItems.filter((item) => alwaysVisible.has(item.id) || !disabledSet.has(item.id));
   const activeItem = navItems.find((item) => item.id === activeTab) || navItems[0];
 
   const handleNav = (id: NavSection) => {
@@ -107,13 +192,18 @@ export function AppShell({
   };
 
   const mobileTabs: NavItem[] = [
-    { id: 'feed', label: 'Feed', group: 'Core', icon: Sparkles },
-    { id: 'stories', label: 'Stories', group: 'Core', icon: CircleDot },
-    { id: 'messages', label: 'Chat', group: 'Core', icon: MessageSquare, badge: unreadMessages },
-    { id: 'rooms', label: 'Rooms', group: 'Core', icon: DoorOpen },
+    { id: 'universe', label: 'Universe', group: 'Universe & Core', icon: Globe },
+    { id: 'feed', label: 'Feed', group: 'Universe & Core', icon: Sparkles },
+    { id: 'messages', label: 'Chat', group: 'Universe & Core', icon: MessageSquare, badge: unreadMessages },
+    { id: 'connect', label: 'Connect', group: 'Universe & Core', icon: PhoneCall, badge: incomingCall ? 1 : 0 },
   ];
 
-  const groups: Array<NavItem['group']> = ['Core', 'Circle', 'Zones', 'Account'];
+  const groups: Array<NavItem['group']> = [
+    'Universe & Core',
+    'Social & Circle',
+    'Zones & Tools',
+    'Identity & Admin',
+  ];
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row relative z-10 text-slate-900 dark:text-slate-100">
@@ -126,14 +216,14 @@ export function AppShell({
         <div className="h-16 px-4 flex items-center justify-between border-b border-slate-200 dark:border-white/10">
           <button
             type="button"
-            onClick={() => handleNav('feed')}
+            onClick={() => handleNav('universe')}
             className="flex items-center gap-3 min-w-0 text-left"
           >
             <BrandMark size="xs" animated3d />
             {!collapsed && (
               <div className="min-w-0">
                 <p className="font-display font-bold text-base tracking-tight ma2-metallic-text truncate">
-                  MA² V2
+                  MA² V3
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                   Only Us. Our Own World.
@@ -154,6 +244,7 @@ export function AppShell({
         <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
           {groups.map((grp) => {
             const items = navItems.filter((n) => n.group === grp);
+            if (items.length === 0) return null;
             return (
               <div key={grp} className="space-y-1">
                 {!collapsed && (
@@ -288,6 +379,39 @@ export function AppShell({
           </div>
         </header>
 
+        {/* Live Incoming Call Banner */}
+        {incomingCall && activeTab !== 'connect' && (
+          <div className="px-4 lg:px-8 pt-3">
+            <div className="max-w-7xl mx-auto rounded-2xl border border-emerald-500/40 bg-emerald-600/15 backdrop-blur-md px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-[0_0_24px_-8px_rgba(16,185,129,0.5)]">
+              <div className="flex items-center gap-2.5 text-xs">
+                <PhoneCall className="w-4 h-4 text-emerald-500 animate-pulse" />
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {incomingCall.hostName} is calling · &ldquo;{incomingCall.title}&rdquo; (
+                  {incomingCall.callType})
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onDismissCall?.(incomingCall.id)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-xs font-medium transition-colors"
+                >
+                  <PhoneOff className="w-3.5 h-3.5" />
+                  Dismiss
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onJoinCall?.(incomingCall.id)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors"
+                >
+                  <PhoneCall className="w-3.5 h-3.5" />
+                  Answer Call
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Main Viewport */}
         <main
           key={activeTab}
@@ -356,7 +480,7 @@ export function AppShell({
                 <BrandMark size="xs" animated3d />
                 <div>
                   <p className="font-display font-semibold text-slate-900 dark:text-white">
-                    MA² V2 World
+                    MA² V3 Universe
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Only Us. Our Own World.

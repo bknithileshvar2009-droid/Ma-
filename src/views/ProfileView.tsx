@@ -1,14 +1,21 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
   Activity,
   Award,
   Ban,
+  Cake,
   Camera,
+  Check,
   CheckCircle2,
+  Copy,
+  Heart,
   Images,
+  Music,
+  QrCode,
   Save,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import {
   OperationType,
@@ -22,10 +29,12 @@ import type {
   CircleEvent,
   GalleryPost,
   GameScore,
+  NavSection,
   Profile,
   ProfileVisibility,
   StudySession,
 } from '../types/ma2';
+import { UNLOCKABLE_FRAMES } from '../components/CustomAvatar';
 import { MemberAvatar } from '../components/MemberAvatar';
 
 interface ProfileViewProps {
@@ -35,6 +44,7 @@ interface ProfileViewProps {
   events: CircleEvent[];
   gameScores: GameScore[];
   studySessions: StudySession[];
+  onNavigate?: (tab: NavSection) => void;
 }
 
 export function ProfileView({
@@ -44,6 +54,7 @@ export function ProfileView({
   events,
   gameScores,
   studySessions,
+  onNavigate,
 }: ProfileViewProps) {
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [bio, setBio] = useState(profile.bio);
@@ -51,11 +62,28 @@ export function ProfileView({
   const [avatarUrl, setAvatarUrl] = useState(profile.avatarUrl);
   const [coverUrl, setCoverUrl] = useState(profile.coverUrl || '');
   const [visibility, setVisibility] = useState<ProfileVisibility>(profile.profileVisibility);
+  const [birthday, setBirthday] = useState(profile.birthday || '');
+  const [anniversaryDate, setAnniversaryDate] = useState(profile.anniversaryDate || '');
+  const [favoriteTrack, setFavoriteTrack] = useState(profile.favoriteTrack || '');
+  const [musicTasteText, setMusicTasteText] = useState((profile.musicTaste || []).join(', '));
+  const [activeFrame, setActiveFrame] = useState(profile.activeFrame || 'classic');
+
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
+  const [copiedId, setCopiedId] = useState(false);
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState<'memories' | 'activity' | 'privacy'>('memories');
+
+  useEffect(() => {
+    setAvatarUrl(profile.avatarUrl);
+  }, [profile.avatarUrl]);
+
+  useEffect(() => {
+    setCoverUrl(profile.coverUrl || '');
+  }, [profile.coverUrl]);
+
+  const ma2Id = `MA2-${profile.uid.slice(0, 8).toUpperCase()}`;
 
   const myPosts = useMemo(
     () =>
@@ -103,15 +131,41 @@ export function ProfileView({
 
   const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setUploadingMedia(true);
     setError('');
+    setSavedMsg('');
     try {
       const uploaded = await uploadPrivateMedia(file, 'avatars', profile.uid);
       if (uploaded.mediaType !== 'image') throw new Error('Profile picture must be an image.');
       setAvatarUrl(uploaded.url);
+      // Persist immediately so avatar updates live across every view right away
+      await updateDoc(doc(db, 'profiles', profile.uid), {
+        avatarUrl: uploaded.url,
+        updatedAt: serverTimestamp(),
+      });
+      setSavedMsg('Profile picture updated across MA².');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update avatar.');
+      setError(err instanceof Error ? err.message : 'Could not update profile picture.');
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    setUploadingMedia(true);
+    setError('');
+    setSavedMsg('');
+    try {
+      setAvatarUrl('');
+      await updateDoc(doc(db, 'profiles', profile.uid), {
+        avatarUrl: '',
+        updatedAt: serverTimestamp(),
+      });
+      setSavedMsg('Profile picture removed.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove profile picture.');
     } finally {
       setUploadingMedia(false);
     }
@@ -119,13 +173,20 @@ export function ProfileView({
 
   const handleCoverChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setUploadingMedia(true);
     setError('');
+    setSavedMsg('');
     try {
       const uploaded = await uploadPrivateMedia(file, 'covers', profile.uid);
       if (uploaded.mediaType !== 'image') throw new Error('Cover banner must be an image.');
       setCoverUrl(uploaded.url);
+      await updateDoc(doc(db, 'profiles', profile.uid), {
+        coverUrl: uploaded.url,
+        updatedAt: serverTimestamp(),
+      });
+      setSavedMsg('Cover banner updated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update cover image.');
     } finally {
@@ -139,6 +200,12 @@ export function ProfileView({
     setSaving(true);
     setSavedMsg('');
     setError('');
+    const tasteList = musicTasteText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 10);
+
     try {
       await updateDoc(doc(db, 'profiles', profile.uid), {
         displayName: displayName.trim().slice(0, 64),
@@ -147,9 +214,14 @@ export function ProfileView({
         avatarUrl,
         coverUrl,
         profileVisibility: visibility,
+        birthday: birthday.trim().slice(0, 10),
+        anniversaryDate: anniversaryDate.trim().slice(0, 10),
+        favoriteTrack: favoriteTrack.trim().slice(0, 120),
+        musicTaste: tasteList,
+        activeFrame,
         updatedAt: serverTimestamp(),
       });
-      setSavedMsg('Profile 2.0 saved across the circle.');
+      setSavedMsg('Profile & Identity saved across the circle.');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `profiles/${profile.uid}`);
     } finally {
@@ -181,9 +253,11 @@ export function ProfileView({
     .map((uid) => friends.find((f) => f.uid === uid))
     .filter((f): f is Profile => Boolean(f));
 
+  const unlockedFrames = profile.unlockedFrames?.length ? profile.unlockedFrames : ['classic'];
+
   return (
     <div className="max-w-4xl space-y-6">
-      {/* Profile 2.0 Cover Hero Card */}
+      {/* Profile Hero Card */}
       <div className="ma2-glass rounded-3xl overflow-hidden">
         <div className="relative h-40 sm:h-52 bg-gradient-to-r from-blue-700/40 via-violet-700/40 to-slate-900 overflow-hidden">
           {coverUrl && (
@@ -196,7 +270,7 @@ export function ProfileView({
           )}
           <label className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/60 hover:bg-black/80 text-white text-xs font-medium cursor-pointer border border-white/15 backdrop-blur-sm">
             <Camera className="w-3.5 h-3.5" />
-            Change Cover
+            {uploadingMedia ? 'Uploading...' : 'Change Cover'}
             <input type="file" accept="image/*" onChange={handleCoverChange} className="hidden" />
           </label>
         </div>
@@ -211,8 +285,11 @@ export function ProfileView({
                 isOnline
                 showPresence
               />
-              <label className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center cursor-pointer border-2 border-white dark:border-[#080C17]">
-                <Camera className="w-3.5 h-3.5" />
+              <label
+                title="Upload profile picture"
+                className="absolute -bottom-1 -right-1 w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center cursor-pointer border-2 border-white dark:border-[#080C17] shadow"
+              >
+                <Camera className="w-4 h-4" />
                 <input type="file" accept="image/*" onChange={handleAvatarChange} className="hidden" />
               </label>
             </div>
@@ -228,12 +305,60 @@ export function ProfileView({
                   </span>
                 )}
               </div>
-              <p className="text-sm font-mono text-blue-600 dark:text-blue-300">
-                @{profile.username}
-              </p>
+              <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                <p className="text-sm font-mono text-blue-600 dark:text-blue-300">
+                  @{profile.username}
+                </p>
+                <span className="text-slate-400">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(ma2Id);
+                    setCopiedId(true);
+                    setTimeout(() => setCopiedId(false), 1500);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-mono text-slate-600 dark:text-slate-300 hover:text-blue-500"
+                  title="Copy MA² Member ID"
+                >
+                  <span>ID: {ma2Id}</span>
+                  {copiedId ? (
+                    <Check className="w-3 h-3 text-emerald-500" />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                </button>
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 {profile.role === 'admin' ? 'Administrator' : 'Approved Member'} · Joined {joinedLabel}
               </p>
+              <div className="flex flex-wrap items-center gap-2 mt-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-600/15 border border-blue-500/30 text-xs font-medium text-blue-700 dark:text-blue-200 cursor-pointer">
+                  <Camera className="w-3.5 h-3.5" />
+                  {uploadingMedia ? 'Updating Photo...' : 'Change Photo'}
+                  <input type="file" accept="image/*" onChange={handleAvatarChange} className="hidden" />
+                </label>
+                {avatarUrl && (
+                  <button
+                    type="button"
+                    disabled={uploadingMedia}
+                    onClick={() => void handleRemoveAvatar()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/15 text-xs text-slate-600 dark:text-slate-300 hover:text-rose-500"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Remove
+                  </button>
+                )}
+                {onNavigate && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('digital_id')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-slate-300 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500/40"
+                  >
+                    <QrCode className="w-3.5 h-3.5 text-blue-500" />
+                    View Digital ID
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -257,7 +382,7 @@ export function ProfileView({
       {/* Edit Form */}
       <form onSubmit={handleSave} className="ma2-glass rounded-3xl p-6 sm:p-7 space-y-5">
         <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-          Customize Identity &amp; Badge
+          Customize Identity, Celebrations &amp; Vibes
         </h3>
 
         {error && <p className="text-xs text-rose-600 dark:text-rose-300">{error}</p>}
@@ -315,6 +440,90 @@ export function ProfileView({
           />
         </div>
 
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              <Cake className="w-3.5 h-3.5 text-rose-500" />
+              Birthday (shown in MA² Celebrations)
+            </label>
+            <input
+              type="date"
+              value={birthday}
+              onChange={(e) => setBirthday(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+            />
+          </div>
+          <div>
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              <Heart className="w-3.5 h-3.5 text-amber-500" />
+              Friendship Anniversary Date
+            </label>
+            <input
+              type="date"
+              value={anniversaryDate}
+              onChange={(e) => setAnniversaryDate(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              <Music className="w-3.5 h-3.5 text-blue-500" />
+              Favorite Track / Anthem
+            </label>
+            <input
+              type="text"
+              maxLength={120}
+              value={favoriteTrack}
+              onChange={(e) => setFavoriteTrack(e.target.value)}
+              placeholder="e.g. Midnight City — M83"
+              className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              Music Genres (comma-separated)
+            </label>
+            <input
+              type="text"
+              value={musicTasteText}
+              onChange={(e) => setMusicTasteText(e.target.value)}
+              placeholder="Lo-fi, Synthwave, Indie"
+              className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+            Active Digital ID &amp; Avatar Frame (unlock more in XP &amp; Badges)
+          </label>
+          <div className="flex flex-wrap gap-2">
+            {UNLOCKABLE_FRAMES.map((frame) => {
+              const unlocked = unlockedFrames.includes(frame.id) || frame.id === 'classic';
+              return (
+                <button
+                  key={frame.id}
+                  type="button"
+                  disabled={!unlocked}
+                  onClick={() => setActiveFrame(frame.id)}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+                    activeFrame === frame.id
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : unlocked
+                        ? 'border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-700 dark:text-slate-200'
+                        : 'border-slate-200 dark:border-white/5 text-slate-400 opacity-50 cursor-not-allowed'
+                  }`}
+                >
+                  {frame.label} {!unlocked && `(Lv ${frame.minLevel})`}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div>
           <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
             Profile Visibility
@@ -351,7 +560,7 @@ export function ProfileView({
           className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition-colors"
         >
           <Save className="w-4 h-4" />
-          {uploadingMedia ? 'Uploading Media...' : saving ? 'Saving...' : 'Save Profile 2.0'}
+          {uploadingMedia ? 'Uploading Media...' : saving ? 'Saving...' : 'Save Profile'}
         </button>
       </form>
 
