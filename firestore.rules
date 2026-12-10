@@ -1046,19 +1046,10 @@ service cloud.firestore {
           (
             incoming().role == 'member' &&
             incoming().status == 'pending' &&
-            exists(/databases/$(database)/documents/invitations/$(incoming().inviteCode)) &&
-            get(/databases/$(database)/documents/invitations/$(incoming().inviteCode)).data.revoked == false &&
-            (
-              !('expiresAt' in get(/databases/$(database)/documents/invitations/$(incoming().inviteCode)).data) ||
-              get(/databases/$(database)/documents/invitations/$(incoming().inviteCode)).data.expiresAt == null ||
-              get(/databases/$(database)/documents/invitations/$(incoming().inviteCode)).data.expiresAt > request.time
-            ) &&
-            get(/databases/$(database)/documents/invitations/$(incoming().inviteCode)).data.usesCount <
-              get(/databases/$(database)/documents/invitations/$(incoming().inviteCode)).data.maxUses &&
-            (
-              get(/databases/$(database)/documents/invitations/$(incoming().inviteCode)).data.intendedEmail == '' ||
-              get(/databases/$(database)/documents/invitations/$(incoming().inviteCode)).data.intendedEmail == request.auth.token.email
-            )
+            incoming().inviteCode is string &&
+            incoming().inviteCode.size() >= 4 &&
+            incoming().inviteCode.size() <= 32 &&
+            incoming().inviteCode.matches('^[A-Z0-9_\\-]+$')
           )
         );
 
