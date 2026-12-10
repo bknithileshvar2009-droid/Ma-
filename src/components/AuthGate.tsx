@@ -213,13 +213,18 @@ export function AuthGate({
 
     let inviteData: Invitation | null = null;
     if (!founderMode) {
+      if (cleanCode.length < 3 || cleanCode.length > 40 || !/^[A-Z0-9_-]+$/.test(cleanCode)) {
+        throw new Error(
+          'Please enter a valid invitation or room code (letters, numbers, and dashes only, without spaces).',
+        );
+      }
       let inviteSnap;
       try {
         inviteSnap = await getDoc(doc(db, 'invitations', cleanCode));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.GET, `invitations/${cleanCode}`);
+      } catch {
+        throw new Error('Could not verify invitation code. Confirm the exact code with the administrator.');
       }
-      if (!inviteSnap.exists()) {
+      if (!inviteSnap || !inviteSnap.exists()) {
         throw new Error('Invitation code not found. Confirm the exact code with the administrator.');
       }
       inviteData = inviteSnap.data() as Invitation;

@@ -21,9 +21,12 @@ import {
   CheckCircle2,
   CircleDot,
   Clock,
+  Copy,
   Download,
   History,
+  KeyRound,
   Lock,
+  LogIn,
   Maximize2,
   Mic,
   MicOff,
@@ -462,6 +465,12 @@ export function ConnectView({
   const micTestStreamRef = useRef<MediaStream | null>(null);
   const micTestRafRef = useRef<number | null>(null);
 
+  // Room / Meeting Code join state
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinCodeError, setJoinCodeError] = useState('');
+  const [joiningByCode, setJoiningByCode] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -528,6 +537,7 @@ export function ConnectView({
     const videoEl = localVideoRef.current;
     const activeStream = screenStreamRef.current || localStreamRef.current;
     if (videoEl && activeStream) {
+      videoEl.muted = true;
       if (videoEl.srcObject !== activeStream) {
         videoEl.srcObject = activeStream;
       }
@@ -1283,6 +1293,13 @@ export function ConnectView({
         });
       }
 
+      if (pc.getTransceivers().every((t) => t.receiver?.track?.kind !== 'audio')) {
+        pc.addTransceiver('audio', { direction: 'sendrecv' });
+      }
+      if (pc.getTransceivers().every((t) => t.receiver?.track?.kind !== 'video')) {
+        pc.addTransceiver('video', { direction: 'sendrecv' });
+      }
+
       pc.ontrack = (ev) => {
         const incomingStream = ev.streams[0];
         setRemoteStreams((prev) => {
@@ -1486,6 +1503,14 @@ export function ConnectView({
   const acquireLocalMedia = useCallback(
     async (wantVideo: boolean): Promise<{ audio: boolean; video: boolean }> => {
       setMediaNotice('');
+      if (preCallStreamRef.current) {
+        preCallStreamRef.current.getTracks().forEach((t) => t.stop());
+        preCallStreamRef.current = null;
+      }
+      if (preCallVideoRef.current) {
+        preCallVideoRef.current.srcObject = null;
+      }
+
       if (!navigator.mediaDevices?.getUserMedia) {
         setMediaNotice(
           'Your browser requires HTTPS or a supported desktop/mobile browser for live microphone and camera calls.',
@@ -1524,8 +1549,13 @@ export function ConnectView({
           }
         }
 
+        stream.getVideoTracks().forEach((t) => {
+          t.enabled = true;
+        });
+
         localStreamRef.current = stream;
         if (localVideoRef.current) {
+          localVideoRef.current.muted = true;
           localVideoRef.current.srcObject = stream;
           void localVideoRef.current.play().catch(() => {});
         }
@@ -1701,6 +1731,46 @@ export function ConnectView({
     [activeCallId, acquireLocalMedia, cleanupRtc, currentUser.avatarUrl, currentUser.displayName, currentUser.uid],
   );
 
+  const handleJoinByCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = joinCodeInput.trim();
+    if (!raw) return;
+    setJoinCodeError('');
+    setJoiningByCode(true);
+
+    try {
+      const localMatch = calls.find(
+        (c) =>
+          c.status !== 'ended' &&
+          (c.id.toLowerCase() === raw.toLowerCase() ||
+            c.title.toLowerCase().includes(raw.toLowerCase())),
+      );
+      if (localMatch) {
+        await handleJoinCall(localMatch);
+        setJoinCodeInput('');
+        return;
+      }
+
+      const callDocSnap = await getDoc(doc(db, 'calls', raw));
+      if (callDocSnap.exists()) {
+        const foundCall = { id: callDocSnap.id, ...(callDocSnap.data() as Omit<CallSession, 'id'>) };
+        if (foundCall.status === 'ended') {
+          setJoinCodeError('This call session has already ended.');
+          return;
+        }
+        await handleJoinCall(foundCall);
+        setJoinCodeInput('');
+        return;
+      }
+
+      setJoinCodeError(`No active call or meeting found with code "${raw}".`);
+    } catch (err) {
+      setJoinCodeError(err instanceof Error ? err.message : 'Could not join call with this code.');
+    } finally {
+      setJoiningByCode(false);
+    }
+  };
+
   // Auto-join when opened from Incoming Call banner, Chat 2.0, or Friends
   useEffect(() => {
     if (!initialCallId) {
@@ -1784,8 +1854,23 @@ export function ConnectView({
       const sender = pc.getSenders().find((s) => s.track?.kind === kind);
       if (sender) {
         void sender.replaceTrack(newTrack).catch(() => {});
+        const transceiver = pc.getTransceivers().find((t) => t.sender === sender);
+        if (transceiver && (transceiver.direction === 'recvonly' || transceiver.direction === 'inactive')) {
+          transceiver.direction = 'sendrecv';
+        }
       } else {
-        pc.addTrack(newTrack, stream);
+        const transceivers = pc.getTransceivers();
+        const available = transceivers.find((t) => t.receiver?.track?.kind === kind && !t.sender.track);
+        if (available) {
+          void available.sender.replaceTrack(newTrack).catch(() => {});
+          available.direction = 'sendrecv';
+        } else {
+          try {
+            pc.addTrack(newTrack, stream);
+          } catch {
+            // ignore
+          }
+        }
       }
     });
   };
@@ -1866,7 +1951,17 @@ export function ConnectView({
       existingVideo.forEach((t) => {
         t.enabled = !nextOff;
       });
+      if (!nextOff && existingVideo[0] && localStreamRef.current && !screenSharing) {
+        syncTrackToPeers('video', existingVideo[0], localStreamRef.current);
+      }
       setCameraOff(nextOff);
+      setLocalStreamTick((n) => n + 1);
+    }
+
+    if (localVideoRef.current && localStreamRef.current) {
+      localVideoRef.current.muted = true;
+      localVideoRef.current.srcObject = localStreamRef.current;
+      void localVideoRef.current.play().catch(() => {});
     }
 
     if (activeCall) {

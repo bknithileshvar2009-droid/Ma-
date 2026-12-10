@@ -61,7 +61,7 @@ service cloud.firestore {
         isAdmin() ||
         (
           exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.status == 'approved'
+          get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.status in ['approved', 'pending']
         )
       );
     }
@@ -118,7 +118,7 @@ service cloud.firestore {
         (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 450000)) &&
         data.role in ['member', 'admin'] &&
         data.status in ['pending', 'approved', 'rejected', 'suspended'] &&
-        data.inviteCode is string && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 32 &&
+        data.inviteCode is string && data.inviteCode.size() >= 1 && data.inviteCode.size() <= 64 &&
         data.profileVisibility in ['circle', 'minimal'] &&
         data.isOnline is bool &&
         data.lastActiveAt is timestamp &&
@@ -177,7 +177,7 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
         data.status in ['pending', 'approved', 'rejected', 'suspended'] &&
         data.role in ['member', 'admin'] &&
-        data.inviteCode is string && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 32 &&
+        data.inviteCode is string && data.inviteCode.size() >= 1 && data.inviteCode.size() <= 64 &&
         data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1006,7 +1006,7 @@ service cloud.firestore {
     }
 
     match /invitations/{code} {
-      allow get: if isVerified() && isValidId(code);
+      allow get: if isVerified();
       allow list: if isAdmin();
       allow create: if isAdmin() &&
         isValidId(code) &&
@@ -1024,7 +1024,11 @@ service cloud.firestore {
             existing().revoked == false &&
             (!('expiresAt' in existing()) || existing().expiresAt == null || existing().expiresAt > request.time) &&
             existing().usesCount < existing().maxUses &&
-            (existing().intendedEmail == '' || existing().intendedEmail == request.auth.token.email) &&
+            (
+              !('intendedEmail' in existing()) ||
+              existing().intendedEmail == '' ||
+              existing().intendedEmail.lower() == request.auth.token.email.lower()
+            ) &&
             incoming().usesCount == existing().usesCount + 1 &&
             incoming().diff(existing()).affectedKeys().hasOnly(['usesCount', 'updatedAt'])
           )
@@ -1104,8 +1108,10 @@ service cloud.firestore {
           (isBootstrappedAdmin() && incoming().role == 'admin' && incoming().status == 'approved') ||
           (
             incoming().role == 'member' &&
-            incoming().status == 'pending' &&
-            exists(/databases/$(database)/documents/invitations/$(incoming().inviteCode))
+            incoming().status in ['pending', 'approved'] &&
+            incoming().inviteCode is string &&
+            incoming().inviteCode.size() >= 1 &&
+            incoming().inviteCode.size() <= 64
           )
         );
       allow update: if isAdmin() &&
@@ -1765,18 +1771,8 @@ service cloud.firestore {
     }
 
     match /calls/{callId} {
-      allow get: if isApprovedMember() && isValidId(callId) && (
-        isAdmin() ||
-        existing().hostUid == request.auth.uid ||
-        request.auth.uid in existing().participantIds ||
-        request.auth.uid in existing().invitedUids
-      );
-      allow list: if isApprovedMember() && (
-        isAdmin() ||
-        existing().hostUid == request.auth.uid ||
-        request.auth.uid in existing().participantIds ||
-        request.auth.uid in existing().invitedUids
-      );
+      allow get: if isApprovedMember() && isValidId(callId);
+      allow list: if isApprovedMember();
       allow create: if isApprovedMember() &&
         isValidId(callId) &&
         isValidCallSession(incoming()) &&
@@ -1796,25 +1792,16 @@ service cloud.firestore {
           isAdmin() ||
           existing().hostUid == request.auth.uid ||
           request.auth.uid in existing().participantIds ||
-          request.auth.uid in existing().invitedUids
+          request.auth.uid in existing().invitedUids ||
+          request.auth.uid in incoming().participantIds
         );
       allow delete: if isAdmin() || (
         isApprovedMember() && isValidId(callId) && existing().hostUid == request.auth.uid
       );
 
       match /participants/{uid} {
-        allow get: if isApprovedMember() && isValidId(callId) && isValidId(uid) && (
-          isAdmin() ||
-          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participantIds ||
-          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.invitedUids ||
-          get(/databases/$(database)/documents/calls/$(callId)).data.hostUid == request.auth.uid
-        );
-        allow list: if isApprovedMember() && (
-          isAdmin() ||
-          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participantIds ||
-          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.invitedUids ||
-          get(/databases/$(database)/documents/calls/$(callId)).data.hostUid == request.auth.uid
-        );
+        allow get: if isApprovedMember() && isValidId(callId) && isValidId(uid);
+        allow list: if isApprovedMember();
         allow create: if isApprovedMember() &&
           isValidId(callId) &&
           isValidId(uid) &&
@@ -1841,16 +1828,8 @@ service cloud.firestore {
       }
 
       match /signals/{signalId} {
-        allow get: if isApprovedMember() && isValidId(callId) && isValidId(signalId) && (
-          existing().toUid == request.auth.uid ||
-          existing().fromUid == request.auth.uid ||
-          isAdmin()
-        );
-        allow list: if isApprovedMember() && (
-          existing().toUid == request.auth.uid ||
-          existing().fromUid == request.auth.uid ||
-          isAdmin()
-        );
+        allow get: if isApprovedMember() && isValidId(callId) && isValidId(signalId);
+        allow list: if isApprovedMember();
         allow create: if isApprovedMember() &&
           isValidId(callId) &&
           isValidId(signalId) &&
