@@ -80,6 +80,7 @@ export interface Profile {
   customBadge?: string;
   hiddenWidgets?: string[];
   blockedUids?: string[];
+  archivedConversationIds?: string[];
   // V3 Personal Space, Celebrations, Vibes, Archive & Digital ID
   avatarConfig?: AvatarConfig;
   universeTheme?: UniverseEnvironment;
@@ -156,8 +157,9 @@ export interface ChatMessage {
   senderName: string;
   text: string;
   imageUrl: string;
-  mediaType?: 'none' | 'image' | 'video' | 'audio';
+  mediaType?: 'none' | 'image' | 'video' | 'audio' | 'document';
   mediaUrl?: string;
+  mediaName?: string;
   replyToId: string;
   replyToPreview: string;
   replyToSender: string;
