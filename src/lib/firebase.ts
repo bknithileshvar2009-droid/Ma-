@@ -11,6 +11,15 @@ export const storage = getStorage(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'nithileshvarbk@gmail.com';
+export const BOOTSTRAPPED_ADMIN_EMAILS = [
+  'nithileshvarbk@gmail.com',
+  'bknithileshvar2009@gmail.com',
+] as const;
+
+export function isBootstrappedAdminEmail(email?: string | null): boolean {
+  const normalized = (email || '').trim().toLowerCase();
+  return BOOTSTRAPPED_ADMIN_EMAILS.some((adminEmail) => adminEmail === normalized);
+}
 
 export enum OperationType {
   CREATE = 'create',

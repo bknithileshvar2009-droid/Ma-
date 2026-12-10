@@ -5,6 +5,8 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -14,17 +16,29 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  Activity,
+  Archive,
+  CheckCircle2,
+  CircleDot,
   Clock,
+  Download,
   History,
+  Lock,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   MonitorUp,
+  Move,
   PhoneCall,
   PhoneOff,
+  PictureInPicture2,
   RefreshCw,
   Shield,
   SlidersHorizontal,
+  Square,
   SwitchCamera,
+  Trash2,
   UserPlus,
   Users,
   Video,
@@ -40,6 +54,7 @@ import {
   makeSafeId,
   toMillis,
 } from '../lib/firebase';
+import { uploadCallRecording } from '../lib/media';
 import type {
   CallParticipant,
   CallSession,
@@ -55,6 +70,11 @@ interface ConnectViewProps {
   calls: CallSession[];
   initialCallId?: string | null;
   onClearInitialCallId?: () => void;
+  isFloatingPip?: boolean;
+  onActiveCallChange?: (callId: string | null) => void;
+  onMinimizeToPip?: () => void;
+  onOpenConnect?: () => void;
+  onOpenArchive?: () => void;
 }
 
 interface PeerEntry {
@@ -66,6 +86,39 @@ interface PeerEntry {
   pendingCandidates: RTCIceCandidateInit[];
   restartedIce: boolean;
 }
+
+interface RecordedArtifact {
+  blob: Blob;
+  previewUrl: string;
+  kind: 'audio' | 'video';
+  durationSec: number;
+  callTitle: string;
+  participantUids: string[];
+  participantNames: string[];
+}
+
+interface IceDiagResult {
+  ranAt: string;
+  running: boolean;
+  secureContext: boolean;
+  micCount: number;
+  camCount: number;
+  micPermission: string;
+  camPermission: string;
+  signalingOk: boolean;
+  signalingLatencyMs: number | null;
+  iceGatherLatencyMs: number | null;
+  hostCandidates: number;
+  srflxCandidates: number;
+  relayCandidates: number;
+  protocols: string[];
+  stunSummary: string;
+  turnSummary: string;
+  verdict: 'ready' | 'warning' | 'error';
+  verdictMessage: string;
+}
+
+type PipCorner = 'bottom-right' | 'bottom-left' | 'top-right';
 
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -99,7 +152,9 @@ function useSpeakingMonitor(stream: MediaStream | undefined | null, enabled: boo
       return;
     }
 
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     let ctx: AudioContext | null = null;
@@ -144,10 +199,39 @@ function useSpeakingMonitor(stream: MediaStream | undefined | null, enabled: boo
   return speaking;
 }
 
+/**
+ * Always-mounted remote audio player kept active across Full Stage and Floating PiP transitions.
+ */
+function RemoteAudioElement({
+  stream,
+  onAutoplayBlocked,
+}: {
+  stream: MediaStream;
+  onAutoplayBlocked: (blocked: boolean) => void;
+}) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    const audioEl = audioRef.current;
+    if (!audioEl) return;
+    if (audioEl.srcObject !== stream) {
+      audioEl.srcObject = stream;
+    }
+    audioEl
+      .play()
+      .then(() => onAutoplayBlocked(false))
+      .catch(() => onAutoplayBlocked(true));
+  }, [stream, onAutoplayBlocked]);
+
+  return <audio ref={audioRef} autoPlay playsInline className="hidden" />;
+}
+
 function RemoteMediaTile({
   participant,
   stream,
   connectionState,
+  audioBlocked,
+  onUnlockAudio,
   isHost,
   canModerate,
   onToggleMuteParticipant,
@@ -157,6 +241,8 @@ function RemoteMediaTile({
   participant: CallParticipant;
   stream?: MediaStream;
   connectionState?: RTCPeerConnectionState;
+  audioBlocked: boolean;
+  onUnlockAudio: () => void;
   isHost: boolean;
   canModerate: boolean;
   onToggleMuteParticipant: (p: CallParticipant) => void;
@@ -164,8 +250,6 @@ function RemoteMediaTile({
   onReconnectPeer: (uid: string) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [audioBlocked, setAudioBlocked] = useState(false);
 
   const hasLiveVideoTrack = Boolean(
     stream &&
@@ -175,18 +259,6 @@ function RemoteMediaTile({
   const isSpeaking = useSpeakingMonitor(stream, !participant.muted);
 
   useEffect(() => {
-    const audioEl = audioRef.current;
-    if (!audioEl || !stream) return;
-    if (audioEl.srcObject !== stream) {
-      audioEl.srcObject = stream;
-    }
-    audioEl
-      .play()
-      .then(() => setAudioBlocked(false))
-      .catch(() => setAudioBlocked(true));
-  }, [stream]);
-
-  useEffect(() => {
     const videoEl = videoRef.current;
     if (!videoEl || !stream) return;
     if (videoEl.srcObject !== stream) {
@@ -194,15 +266,6 @@ function RemoteMediaTile({
     }
     void videoEl.play().catch(() => {});
   }, [stream, hasLiveVideoTrack]);
-
-  const unlockAudio = () => {
-    if (audioRef.current) {
-      audioRef.current
-        .play()
-        .then(() => setAudioBlocked(false))
-        .catch(() => {});
-    }
-  };
 
   const stateLabel =
     connectionState === 'connected'
@@ -221,9 +284,6 @@ function RemoteMediaTile({
           : 'border-white/15'
       }`}
     >
-      {/* Always keep <audio> mounted so Voice Calls and Camera-Off participants are heard */}
-      <audio ref={audioRef} autoPlay playsInline />
-
       <video
         ref={videoRef}
         autoPlay
@@ -277,7 +337,7 @@ function RemoteMediaTile({
           {audioBlocked && (
             <button
               type="button"
-              onClick={unlockAudio}
+              onClick={onUnlockAudio}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-medium"
             >
               <Volume2 className="w-3 h-3" />
@@ -343,6 +403,11 @@ export function ConnectView({
   calls,
   initialCallId,
   onClearInitialCallId,
+  isFloatingPip = false,
+  onActiveCallChange,
+  onMinimizeToPip,
+  onOpenConnect,
+  onOpenArchive,
 }: ConnectViewProps) {
   const [title, setTitle] = useState('');
   const [callType, setCallType] = useState<'voice' | 'video' | 'group'>('video');
@@ -360,6 +425,8 @@ export function ConnectView({
   const [showDevicePanel, setShowDevicePanel] = useState(false);
   const [mediaNotice, setMediaNotice] = useState('');
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [pipCorner, setPipCorner] = useState<PipCorner>('bottom-right');
+  const [audioBlockedPeers, setAudioBlockedPeers] = useState<Record<string, boolean>>({});
 
   const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
   const [videoInputs, setVideoInputs] = useState<MediaDeviceInfo[]>([]);
@@ -370,17 +437,51 @@ export function ConnectView({
   const [peerStates, setPeerStates] = useState<Record<string, RTCPeerConnectionState>>({});
   const [localStreamTick, setLocalStreamTick] = useState(0);
 
+  // Recording state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordKind, setRecordKind] = useState<'audio' | 'video'>('video');
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [recordedArtifact, setRecordedArtifact] = useState<RecordedArtifact | null>(null);
+  const [recordingVisibility, setRecordingVisibility] = useState<'restricted' | 'circle'>('restricted');
+  const [savingRecording, setSavingRecording] = useState(false);
+  const [recordingSavedMsg, setRecordingSavedMsg] = useState('');
+  const [recordingError, setRecordingError] = useState('');
+
+  // Diagnostic Connection Tester & Pre-call Live Camera Preview state
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [iceDiag, setIceDiag] = useState<IceDiagResult | null>(null);
+  const [preCallCamOpen, setPreCallCamOpen] = useState(false);
+  const [preCallCamErr, setPreCallCamErr] = useState('');
+  const preCallVideoRef = useRef<HTMLVideoElement | null>(null);
+  const preCallStreamRef = useRef<MediaStream | null>(null);
+
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Record<string, PeerEntry>>({});
   const handledSignalsRef = useRef<Set<string>>(new Set());
   const autoJoinedCallIdRef = useRef<string | null>(null);
 
+  // Recording refs
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordAudioCtxRef = useRef<AudioContext | null>(null);
+  const recordDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const connectedAudioTrackIdsRef = useRef<Set<string>>(new Set());
+  const recordCanvasTimerRef = useRef<number | null>(null);
+  const recordHelperVideosRef = useRef<HTMLVideoElement[]>([]);
+  const recordStartedAtRef = useRef<number>(0);
+
   const activeCall = useMemo(
     () => calls.find((c) => c.id === activeCallId && c.status !== 'ended') || null,
     [calls, activeCallId],
   );
+
+  // Notify App.tsx when call goes live or ends so ConnectView stays mounted for Floating PiP
+  useEffect(() => {
+    onActiveCallChange?.(activeCall ? activeCall.id : null);
+  }, [activeCall, onActiveCallChange]);
 
   const localSpeaking = useSpeakingMonitor(localStreamRef.current, !muted && Boolean(activeCall));
 
@@ -425,7 +526,110 @@ export function ConnectView({
       }
       void videoEl.play().catch(() => {});
     }
-  }, [activeCallId, Boolean(activeCall), cameraOff, screenSharing, localStreamTick]);
+  }, [activeCallId, Boolean(activeCall), isFloatingPip, cameraOff, screenSharing, localStreamTick]);
+
+  // Pre-call live camera preview lifecycle
+  useEffect(() => {
+    const stopPreview = () => {
+      if (preCallStreamRef.current) {
+        preCallStreamRef.current.getTracks().forEach((t) => t.stop());
+        preCallStreamRef.current = null;
+      }
+      if (preCallVideoRef.current) {
+        preCallVideoRef.current.srcObject = null;
+      }
+    };
+
+    if (!preCallCamOpen || activeCallId) {
+      stopPreview();
+      return;
+    }
+
+    let cancelled = false;
+    setPreCallCamErr('');
+    const startPreview = async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setPreCallCamErr('Browser requires HTTPS or camera permissions for live preview.');
+        return;
+      }
+      try {
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: selectedCamId
+              ? { deviceId: { exact: selectedCamId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+              : { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        preCallStreamRef.current = stream;
+        if (preCallVideoRef.current) {
+          preCallVideoRef.current.srcObject = stream;
+          void preCallVideoRef.current.play().catch(() => {});
+        }
+        void refreshDevices();
+      } catch (err) {
+        if (!cancelled) {
+          const errName = (err as { name?: string })?.name || '';
+          setPreCallCamErr(
+            errName === 'NotAllowedError'
+              ? 'Camera permission blocked. Allow camera access in browser settings.'
+              : 'No live camera detected on this device.',
+          );
+        }
+      }
+    };
+
+    void startPreview();
+    return () => {
+      cancelled = true;
+      stopPreview();
+    };
+  }, [preCallCamOpen, activeCallId, facingMode, selectedCamId, refreshDevices]);
+
+  // Pick best stream to show inside Floating PiP preview window
+  const primaryRemoteWithVideo = useMemo(() => {
+    const others = participants.filter((p) => p.uid !== currentUser.uid);
+    const screenSharer = others.find(
+      (p) =>
+        p.screenSharing &&
+        remoteStreams[p.uid]?.getVideoTracks().some((t) => t.readyState === 'live'),
+    );
+    if (screenSharer) return { participant: screenSharer, stream: remoteStreams[screenSharer.uid] };
+    const camOn = others.find(
+      (p) =>
+        !p.cameraOff &&
+        remoteStreams[p.uid]?.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled),
+    );
+    if (camOn) return { participant: camOn, stream: remoteStreams[camOn.uid] };
+    return others[0] ? { participant: others[0], stream: remoteStreams[others[0].uid] } : null;
+  }, [participants, currentUser.uid, remoteStreams]);
+
+  useEffect(() => {
+    if (!isFloatingPip || !pipVideoRef.current) return;
+    const streamToShow =
+      primaryRemoteWithVideo?.stream &&
+      primaryRemoteWithVideo.stream.getVideoTracks().some((t) => t.readyState === 'live') &&
+      (!primaryRemoteWithVideo.participant.cameraOff ||
+        primaryRemoteWithVideo.participant.screenSharing)
+        ? primaryRemoteWithVideo.stream
+        : !cameraOff || screenSharing
+          ? screenStreamRef.current || localStreamRef.current
+          : null;
+
+    if (streamToShow) {
+      if (pipVideoRef.current.srcObject !== streamToShow) {
+        pipVideoRef.current.srcObject = streamToShow;
+      }
+      void pipVideoRef.current.play().catch(() => {});
+    }
+  }, [isFloatingPip, primaryRemoteWithVideo, cameraOff, screenSharing, localStreamTick]);
 
   // Live duration timer while in a call
   useEffect(() => {
@@ -439,6 +643,520 @@ export function ConnectView({
     const id = window.setInterval(update, 1000);
     return () => window.clearInterval(id);
   }, [activeCall]);
+
+  // Live recording timer
+  useEffect(() => {
+    if (!isRecording) return;
+    const id = window.setInterval(() => {
+      setRecordSeconds(Math.max(0, Math.floor((Date.now() - recordStartedAtRef.current) / 1000)));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [isRecording]);
+
+  // Connect any newly arriving remote audio tracks while recording is active
+  useEffect(() => {
+    if (!isRecording || !recordAudioCtxRef.current || !recordDestRef.current) return;
+    const ctx = recordAudioCtxRef.current;
+    const dest = recordDestRef.current;
+
+    const attachAudioTracks = (s: MediaStream | null | undefined) => {
+      if (!s) return;
+      s.getAudioTracks().forEach((track) => {
+        if (connectedAudioTrackIdsRef.current.has(track.id)) return;
+        try {
+          const src = ctx.createMediaStreamSource(new MediaStream([track]));
+          src.connect(dest);
+          connectedAudioTrackIdsRef.current.add(track.id);
+        } catch {
+          // ignore unsupported track
+        }
+      });
+    };
+
+    attachAudioTracks(localStreamRef.current);
+    Object.values(remoteStreams).forEach((s) => attachAudioTracks(s));
+  }, [isRecording, remoteStreams, localStreamTick]);
+
+  const teardownRecordingPipeline = useCallback(() => {
+    if (recordCanvasTimerRef.current) {
+      window.clearInterval(recordCanvasTimerRef.current);
+      recordCanvasTimerRef.current = null;
+    }
+    recordHelperVideosRef.current.forEach((v) => {
+      v.pause();
+      v.srcObject = null;
+    });
+    recordHelperVideosRef.current = [];
+    connectedAudioTrackIdsRef.current.clear();
+    if (recordAudioCtxRef.current) {
+      void recordAudioCtxRef.current.close().catch(() => {});
+      recordAudioCtxRef.current = null;
+    }
+    recordDestRef.current = null;
+  }, []);
+
+  const stopCallRecording = useCallback(() => {
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        teardownRecordingPipeline();
+      }
+    } else {
+      teardownRecordingPipeline();
+    }
+    setIsRecording(false);
+  }, [teardownRecordingPipeline]);
+
+  const startCallRecording = async (kind: 'audio' | 'video') => {
+    if (!activeCall || isRecording) return;
+    setRecordingError('');
+    setRecordingSavedMsg('');
+    if (recordedArtifact?.previewUrl) {
+      URL.revokeObjectURL(recordedArtifact.previewUrl);
+      setRecordedArtifact(null);
+    }
+
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) {
+        setRecordingError('Web Audio recording is not supported in this browser.');
+        return;
+      }
+
+      const ctx = new AudioCtx();
+      const dest = ctx.createMediaStreamDestination();
+      recordAudioCtxRef.current = ctx;
+      recordDestRef.current = dest;
+      connectedAudioTrackIdsRef.current.clear();
+
+      // Keep audio stream alive even if all mics are muted
+      const silentOsc = ctx.createOscillator();
+      const silentGain = ctx.createGain();
+      silentGain.gain.value = 0.00001;
+      silentOsc.connect(silentGain);
+      silentGain.connect(dest);
+      silentOsc.start();
+
+      const connectAudioStream = (s: MediaStream | null | undefined) => {
+        if (!s) return;
+        s.getAudioTracks().forEach((track) => {
+          if (connectedAudioTrackIdsRef.current.has(track.id)) return;
+          try {
+            const src = ctx.createMediaStreamSource(new MediaStream([track]));
+            src.connect(dest);
+            connectedAudioTrackIdsRef.current.add(track.id);
+          } catch {
+            // ignore
+          }
+        });
+      };
+
+      connectAudioStream(localStreamRef.current);
+      Object.values(remoteStreams).forEach((s) => connectAudioStream(s));
+
+      const finalStream = new MediaStream();
+      dest.stream.getAudioTracks().forEach((t) => finalStream.addTrack(t));
+
+      if (kind === 'video') {
+        const canvas = document.createElement('canvas');
+        canvas.width = 854;
+        canvas.height = 480;
+        const c2d = canvas.getContext('2d');
+
+        if (c2d) {
+          const drawFrame = () => {
+            c2d.fillStyle = '#070B14';
+            c2d.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Gather live video elements from DOM or stream helpers
+            const activeSources: Array<{ label: string; videoEl: HTMLVideoElement | null }> = [];
+            const remoteVideos: Array<{ label: string; stream: MediaStream }> = [];
+            Object.entries(remoteStreams).forEach(([uid, stream]) => {
+              if (stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled)) {
+                const p = participants.find((item) => item.uid === uid);
+                remoteVideos.push({ label: p?.displayName || 'Friend', stream });
+              }
+            });
+
+            const localLive = screenStreamRef.current || localStreamRef.current;
+            const localHasVideo = Boolean(
+              localLive &&
+                localLive.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled) &&
+                (!cameraOff || screenSharing),
+            );
+
+            // Ensure helper video elements match active video streams
+            const neededStreams = [
+              ...remoteVideos.map((r) => ({ label: r.label, stream: r.stream })),
+              ...(localHasVideo && localLive ? [{ label: 'You', stream: localLive }] : []),
+            ];
+
+            while (recordHelperVideosRef.current.length < neededStreams.length) {
+              const v = document.createElement('video');
+              v.muted = true;
+              v.playsInline = true;
+              v.autoplay = true;
+              recordHelperVideosRef.current.push(v);
+            }
+
+            neededStreams.forEach((item, idx) => {
+              const v = recordHelperVideosRef.current[idx];
+              if (v.srcObject !== item.stream) {
+                v.srcObject = item.stream;
+                void v.play().catch(() => {});
+              }
+              activeSources.push({ label: item.label, videoEl: v });
+            });
+
+            if (activeSources.length === 0) {
+              c2d.fillStyle = '#E2E8F0';
+              c2d.font = 'bold 24px sans-serif';
+              c2d.textAlign = 'center';
+              c2d.fillText(activeCall.title, canvas.width / 2, canvas.height / 2 - 10);
+              c2d.fillStyle = '#60A5FA';
+              c2d.font = '14px monospace';
+              c2d.fillText('MA² Connect Audio Recording', canvas.width / 2, canvas.height / 2 + 22);
+            } else {
+              const cols = activeSources.length === 1 ? 1 : 2;
+              const rows = Math.ceil(activeSources.length / cols);
+              const cellW = canvas.width / cols;
+              const cellH = canvas.height / rows;
+
+              activeSources.forEach((src, i) => {
+                const col = i % cols;
+                const row = Math.floor(i / cols);
+                const x = col * cellW;
+                const y = row * cellH;
+                if (src.videoEl && src.videoEl.readyState >= 2) {
+                  c2d.drawImage(src.videoEl, x + 4, y + 4, cellW - 8, cellH - 8);
+                }
+                c2d.fillStyle = 'rgba(0,0,0,0.65)';
+                c2d.fillRect(x + 12, y + cellH - 32, 160, 22);
+                c2d.fillStyle = '#FFFFFF';
+                c2d.font = '12px sans-serif';
+                c2d.textAlign = 'left';
+                c2d.fillText(src.label.slice(0, 20), x + 18, y + cellH - 17);
+              });
+            }
+
+            // Stamp subtle MA² badge
+            c2d.fillStyle = 'rgba(15, 23, 42, 0.78)';
+            c2d.fillRect(14, 14, 145, 24);
+            c2d.fillStyle = '#F87171';
+            c2d.beginPath();
+            c2d.arc(28, 26, 4.5, 0, Math.PI * 2);
+            c2d.fill();
+            c2d.fillStyle = '#F8FAFC';
+            c2d.font = '11px monospace';
+            c2d.textAlign = 'left';
+            c2d.fillText(`MA² REC · ${activeCall.title.slice(0, 12)}`, 39, 30);
+          };
+
+          drawFrame();
+          recordCanvasTimerRef.current = window.setInterval(drawFrame, 50);
+          const canvasStream = canvas.captureStream(20);
+          canvasStream.getVideoTracks().forEach((t) => finalStream.addTrack(t));
+        }
+      }
+
+      const candidateMimes =
+        kind === 'video'
+          ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+          : ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+      const chosenMime = candidateMimes.find((m) => MediaRecorder.isTypeSupported(m));
+
+      const recorder = chosenMime
+        ? new MediaRecorder(finalStream, { mimeType: chosenMime })
+        : new MediaRecorder(finalStream);
+
+      recordChunksRef.current = [];
+      recordStartedAtRef.current = Date.now();
+      setRecordSeconds(0);
+      setRecordKind(kind);
+
+      const snapshotTitle = activeCall.title;
+      const snapshotUids = Array.from(
+        new Set([currentUser.uid, ...activeCall.participantIds, ...participants.map((p) => p.uid)]),
+      );
+      const snapshotNames = Array.from(
+        new Set([currentUser.displayName, ...participants.map((p) => p.displayName)]),
+      );
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const mimeType = recorder.mimeType || (kind === 'video' ? 'video/webm' : 'audio/webm');
+        const blob = new Blob(recordChunksRef.current, { type: mimeType });
+        const dur = Math.max(1, Math.round((Date.now() - recordStartedAtRef.current) / 1000));
+        teardownRecordingPipeline();
+        if (blob.size > 0) {
+          const previewUrl = URL.createObjectURL(blob);
+          setRecordedArtifact({
+            blob,
+            previewUrl,
+            kind,
+            durationSec: dur,
+            callTitle: snapshotTitle,
+            participantUids: snapshotUids,
+            participantNames: snapshotNames,
+          });
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(500);
+      setIsRecording(true);
+    } catch (err) {
+      teardownRecordingPipeline();
+      setIsRecording(false);
+      setRecordingError(
+        err instanceof Error ? err.message : 'Unable to start call recording on this browser.',
+      );
+    }
+  };
+
+  const handleSaveRecordingToArchive = async () => {
+    if (!recordedArtifact) return;
+    setSavingRecording(true);
+    setRecordingError('');
+    setRecordingSavedMsg('');
+    try {
+      const uploaded = await uploadCallRecording(
+        recordedArtifact.blob,
+        recordedArtifact.kind,
+        currentUser.uid,
+      );
+      const workspaceId = makeSafeId('rec');
+      const now = serverTimestamp();
+      const allowedUids = Array.from(
+        new Set([currentUser.uid, ...recordedArtifact.participantUids]),
+      ).slice(0, 50);
+
+      await setDoc(doc(db, 'workspaces', workspaceId), {
+        title: `Call Recording: ${recordedArtifact.callTitle}`.slice(0, 100),
+        docType: 'file',
+        content: [
+          `Format: ${recordedArtifact.kind === 'video' ? 'Video + Audio' : 'Audio'}`,
+          `Duration: ${formatDuration(recordedArtifact.durationSec)}`,
+          `Participants: ${recordedArtifact.participantNames.join(', ')}`,
+          `Storage: ${uploaded.storageMode === 'storage' ? 'Encrypted Firebase Storage' : 'Private Inline Archive'}`,
+        ].join('\n'),
+        sharedFileUrl: uploaded.url,
+        sharedFileName: uploaded.fileName.slice(0, 160),
+        visibility: recordingVisibility,
+        allowedUids,
+        editorUids: [currentUser.uid],
+        ownerUid: currentUser.uid,
+        ownerName: currentUser.displayName,
+        version: 1,
+        lastEditedByName: currentUser.displayName,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      setRecordingSavedMsg(
+        `Saved securely to MA² Archive (${recordingVisibility === 'restricted' ? 'Private to participants' : 'Circle Archive'}).`,
+      );
+    } catch (err) {
+      setRecordingError(
+        err instanceof Error ? err.message : 'Could not save recording to archive.',
+      );
+    } finally {
+      setSavingRecording(false);
+    }
+  };
+
+  const runIceAndSignalingDiagnostics = async () => {
+    setIceDiag({
+      ranAt: new Date().toLocaleTimeString(),
+      running: true,
+      secureContext: window.isSecureContext,
+      micCount: audioInputs.length,
+      camCount: videoInputs.length,
+      micPermission: 'checking',
+      camPermission: 'checking',
+      signalingOk: false,
+      signalingLatencyMs: null,
+      iceGatherLatencyMs: null,
+      hostCandidates: 0,
+      srflxCandidates: 0,
+      relayCandidates: 0,
+      protocols: [],
+      stunSummary: 'Gathering STUN candidates...',
+      turnSummary: 'Checking relay candidates...',
+      verdict: 'warning',
+      verdictMessage: 'Running diagnostics...',
+    });
+
+    // 1. Hardware & Permission Check
+    let micCount = 0;
+    let camCount = 0;
+    let micPerm = 'prompt/unknown';
+    let camPerm = 'prompt/unknown';
+    try {
+      if (navigator.mediaDevices?.enumerateDevices) {
+        const list = await navigator.mediaDevices.enumerateDevices();
+        micCount = list.filter((d) => d.kind === 'audioinput').length;
+        camCount = list.filter((d) => d.kind === 'videoinput').length;
+        setAudioInputs(list.filter((d) => d.kind === 'audioinput'));
+        setVideoInputs(list.filter((d) => d.kind === 'videoinput'));
+      }
+      if (navigator.permissions?.query) {
+        const mp = await navigator.permissions
+          .query({ name: 'microphone' as PermissionName })
+          .catch(() => null);
+        const cp = await navigator.permissions
+          .query({ name: 'camera' as PermissionName })
+          .catch(() => null);
+        if (mp) micPerm = mp.state;
+        if (cp) camPerm = cp.state;
+      }
+    } catch {
+      // ignore permission query limitations
+    }
+
+    // 2. Signaling Connectivity Check (Firestore calls collection)
+    let signalingOk = false;
+    let signalingLatencyMs: number | null = null;
+    const sigStart = performance.now();
+    try {
+      const q = isAdmin
+        ? query(collection(db, 'calls'), limit(1))
+        : query(
+            collection(db, 'calls'),
+            where('invitedUids', 'array-contains', currentUser.uid),
+            limit(1),
+          );
+      await getDocs(q);
+      signalingOk = true;
+      signalingLatencyMs = Math.round(performance.now() - sigStart);
+    } catch {
+      signalingOk = false;
+      signalingLatencyMs = Math.round(performance.now() - sigStart);
+    }
+
+    // 3. WebRTC ICE STUN/TURN Candidate Gathering Check
+    let hostCandidates = 0;
+    let srflxCandidates = 0;
+    let relayCandidates = 0;
+    const protoSet = new Set<string>();
+    const iceStart = performance.now();
+
+    await new Promise<void>((resolve) => {
+      let finished = false;
+      let pc: RTCPeerConnection | null = null;
+
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (pc) {
+          try {
+            pc.close();
+          } catch {
+            // ignore
+          }
+        }
+        resolve();
+      };
+
+      const timeoutId = window.setTimeout(finish, 4200);
+
+      try {
+        pc = new RTCPeerConnection(RTC_CONFIG);
+        pc.createDataChannel('ma2-diag');
+
+        pc.onicecandidate = (ev) => {
+          if (!ev.candidate) {
+            window.clearTimeout(timeoutId);
+            finish();
+            return;
+          }
+          const cStr = ev.candidate.candidate || '';
+          const typeMatch = cStr.match(/\btyp\s+(host|srflx|prflx|relay)\b/i);
+          const candType = (ev.candidate.type || typeMatch?.[1] || '').toLowerCase();
+          if (candType === 'host') hostCandidates += 1;
+          else if (candType === 'srflx') srflxCandidates += 1;
+          else if (candType === 'relay') relayCandidates += 1;
+
+          if (ev.candidate.protocol) {
+            protoSet.add(ev.candidate.protocol.toUpperCase());
+          }
+        };
+
+        pc.onicegatheringstatechange = () => {
+          if (pc?.iceGatheringState === 'complete') {
+            window.clearTimeout(timeoutId);
+            finish();
+          }
+        };
+
+        void pc
+          .createOffer()
+          .then((offer) => pc?.setLocalDescription(offer))
+          .catch(() => {
+            window.clearTimeout(timeoutId);
+            finish();
+          });
+      } catch {
+        window.clearTimeout(timeoutId);
+        finish();
+      }
+    });
+
+    const iceGatherLatencyMs = Math.round(performance.now() - iceStart);
+    const stunOk = srflxCandidates > 0;
+    const stunSummary = stunOk
+      ? `STUN Reachable (${srflxCandidates} public reflexive candidate${srflxCandidates > 1 ? 's' : ''})`
+      : 'No STUN srflx candidate gathered (check firewall / UDP outbound)';
+    const turnSummary =
+      relayCandidates > 0
+        ? `TURN Relay Active (${relayCandidates} relay candidate${relayCandidates > 1 ? 's' : ''})`
+        : 'Direct STUN P2P only (no TURN relay server configured in RTC_CONFIG)';
+
+    let verdict: IceDiagResult['verdict'] = 'ready';
+    let verdictMessage = 'WebRTC STUN candidates and Firestore signaling are healthy for live calls.';
+
+    if (!window.isSecureContext || !signalingOk) {
+      verdict = 'error';
+      verdictMessage = !window.isSecureContext
+        ? 'HTTPS secure context is required for camera, microphone, and WebRTC calls.'
+        : 'Firestore call signaling check failed. Confirm your session is authenticated and online.';
+    } else if (!stunOk || micPerm === 'denied' || camPerm === 'denied') {
+      verdict = 'warning';
+      verdictMessage = !stunOk
+        ? 'STUN public candidate not returned—local/LAN calls work, but strict NATs may block P2P.'
+        : 'Camera or microphone permission is currently blocked in browser site settings.';
+    }
+
+    setIceDiag({
+      ranAt: new Date().toLocaleTimeString(),
+      running: false,
+      secureContext: window.isSecureContext,
+      micCount,
+      camCount,
+      micPermission: micPerm,
+      camPermission: camPerm,
+      signalingOk,
+      signalingLatencyMs,
+      iceGatherLatencyMs,
+      hostCandidates,
+      srflxCandidates,
+      relayCandidates,
+      protocols: Array.from(protoSet),
+      stunSummary,
+      turnSummary,
+      verdict,
+      verdictMessage,
+    });
+  };
 
   const closePeer = useCallback((peerUid: string) => {
     const entry = peersRef.current[peerUid];
@@ -470,6 +1188,7 @@ export function ConnectView({
   }, []);
 
   const cleanupRtc = useCallback(() => {
+    stopCallRecording();
     Object.keys(peersRef.current).forEach((uid) => closePeer(uid));
     peersRef.current = {};
     handledSignalsRef.current.clear();
@@ -484,9 +1203,10 @@ export function ConnectView({
     }
     setRemoteStreams({});
     setPeerStates({});
+    setAudioBlockedPeers({});
     setScreenSharing(false);
     setLocalStreamTick((n) => n + 1);
-  }, [closePeer]);
+  }, [closePeer, stopCallRecording]);
 
   useEffect(() => {
     return () => {
@@ -561,7 +1281,6 @@ export function ConnectView({
         setRemoteStreams((prev) => {
           const current = prev[peerUid];
           if (incomingStream) {
-            // Merge into existing MediaStream so track additions stay live
             const merged = new MediaStream();
             const seen = new Set<string>();
             incomingStream.getTracks().forEach((t) => {
@@ -694,7 +1413,6 @@ export function ConnectView({
                 entry.isSettingRemoteAnswerPending = false;
               }
 
-              // Drain buffered ICE candidates once remoteDescription is set
               while (entry.pendingCandidates.length > 0) {
                 const candidate = entry.pendingCandidates.shift();
                 if (candidate) {
@@ -741,14 +1459,13 @@ export function ConnectView({
     };
   }, [activeCallId, Boolean(activeCall), currentUser.uid, closePeer, ensurePeerConnection, sendSignal]);
 
-  // Initiate connections deterministically when participants change (higher UID sends initial offer even in listen-only mode)
+  // Initiate connections deterministically when participants change
   useEffect(() => {
     if (!activeCallId || !activeCall) return;
     for (const p of participants) {
       if (p.uid === currentUser.uid) continue;
       if (!peersRef.current[p.uid] && currentUser.uid > p.uid) {
         const entry = ensurePeerConnection(activeCallId, p.uid);
-        // If no local tracks were added (listen-only), add recvonly transceivers so SDP negotiates media cleanly
         if (entry.pc.getTransceivers().length === 0) {
           entry.pc.addTransceiver('audio', { direction: 'recvonly' });
           if (activeCall.callType !== 'voice') {
@@ -782,13 +1499,24 @@ export function ConnectView({
         : false;
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: audioConstraint,
-          video: videoConstraint,
-        });
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: audioConstraint,
+            video: videoConstraint,
+          });
+        } catch (constraintErr) {
+          if (!wantVideo) throw constraintErr;
+          // Retry with relaxed generic constraints before falling back to audio-only
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: true,
+          });
+        }
         localStreamRef.current = stream;
         if (localVideoRef.current) {
           localVideoRef.current.srcObject = stream;
+          void localVideoRef.current.play().catch(() => {});
         }
         setMuted(false);
         setCameraOff(!wantVideo || stream.getVideoTracks().length === 0);
@@ -796,7 +1524,6 @@ export function ConnectView({
         void refreshDevices();
         return { audio: stream.getAudioTracks().length > 0, video: stream.getVideoTracks().length > 0 };
       } catch (err) {
-        // Fallback: if video camera failed/missing during video call, retry audio-only so voice still works
         if (wantVideo) {
           try {
             const audioOnly = await navigator.mediaDevices.getUserMedia({
@@ -866,6 +1593,7 @@ export function ConnectView({
         ? selectedInvitees
         : otherFriends.map((f) => f.uid).slice(0, 20);
 
+    setPreCallCamOpen(false);
     setCreating(true);
     cleanupRtc();
     const callId = makeSafeId('call');
@@ -973,7 +1701,6 @@ export function ConnectView({
 
     autoJoinedCallIdRef.current = initialCallId;
     if (target.hostUid === currentUser.uid || target.participantIds.includes(currentUser.uid)) {
-      // Host or already in call list: ensure local media is active and enter stage
       if (!localStreamRef.current) {
         void acquireLocalMedia(target.callType !== 'voice').then((res) =>
           upsertSelfParticipant(target.id, {
@@ -1097,11 +1824,16 @@ export function ConnectView({
 
     if (!nextOff && existingVideo.length === 0) {
       try {
-        const camStream = await navigator.mediaDevices.getUserMedia({
-          video: selectedCamId
-            ? { deviceId: { exact: selectedCamId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-            : { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
-        });
+        let camStream: MediaStream;
+        try {
+          camStream = await navigator.mediaDevices.getUserMedia({
+            video: selectedCamId
+              ? { deviceId: { exact: selectedCamId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+              : { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+          });
+        } catch {
+          camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        }
         const newVideoTrack = camStream.getVideoTracks()[0];
         if (!localStreamRef.current) {
           localStreamRef.current = camStream;
@@ -1266,6 +1998,25 @@ export function ConnectView({
     }
   };
 
+  const handleBrowserVideoPip = async () => {
+    const targetVideo = pipVideoRef.current || localVideoRef.current;
+    if (!targetVideo || !document.pictureInPictureEnabled) {
+      onMinimizeToPip?.();
+      return;
+    }
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (targetVideo.srcObject) {
+        await targetVideo.requestPictureInPicture();
+      } else {
+        onMinimizeToPip?.();
+      }
+    } catch {
+      onMinimizeToPip?.();
+    }
+  };
+
   const handleReconnectPeer = async (peerUid: string) => {
     if (!activeCall) return;
     closePeer(peerUid);
@@ -1309,6 +2060,13 @@ export function ConnectView({
     }
   };
 
+  const unlockAllAudio = () => {
+    setAudioBlockedPeers({});
+    document.querySelectorAll('audio').forEach((el) => {
+      void el.play().catch(() => {});
+    });
+  };
+
   const isHostOrAdmin = Boolean(activeCall && (activeCall.hostUid === currentUser.uid || isAdmin));
 
   const toggleInvitee = (uid: string) => {
@@ -1317,554 +2075,1093 @@ export function ConnectView({
     );
   };
 
+  const pipPositionClass =
+    pipCorner === 'bottom-left'
+      ? 'bottom-20 lg:bottom-5 left-4'
+      : pipCorner === 'top-right'
+        ? 'top-20 right-4'
+        : 'bottom-20 lg:bottom-5 right-4';
+
+  const pipShowsVideo = Boolean(
+    (primaryRemoteWithVideo?.stream &&
+      primaryRemoteWithVideo.stream.getVideoTracks().some((t) => t.readyState === 'live') &&
+      (!primaryRemoteWithVideo.participant.cameraOff ||
+        primaryRemoteWithVideo.participant.screenSharing)) ||
+      ((!cameraOff || screenSharing) && (screenStreamRef.current || localStreamRef.current)),
+  );
+
   return (
-    <div className="space-y-6">
-      {/* Active Meeting Stage */}
-      {activeCall && (
-        <section className="ma2-glass rounded-3xl p-5 sm:p-6 space-y-5 border border-blue-500/35">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-emerald-500">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                <span>LIVE {activeCall.callType.toUpperCase()} CALL</span>
-                <span>·</span>
-                <span className="tabular-nums">{formatDuration(elapsedSeconds)}</span>
-                <span>·</span>
-                <span>Host: {activeCall.hostName}</span>
+    <>
+      {/* Always-mounted hidden audio tags for every connected remote peer so audio stays seamless across PiP/full view */}
+      {activeCall &&
+        Object.entries(remoteStreams).map(([uid, stream]) => (
+          <RemoteAudioElement
+            key={`audio-${uid}`}
+            stream={stream}
+            onAutoplayBlocked={(blocked) =>
+              setAudioBlockedPeers((prev) =>
+                prev[uid] === blocked ? prev : { ...prev, [uid]: blocked },
+              )
+            }
+          />
+        ))}
+
+      {/* Floating Picture-in-Picture Card when browsing other views during an active call */}
+      {isFloatingPip && activeCall && (
+        <aside
+          aria-label="Floating Picture-in-Picture Call"
+          className={`fixed ${pipPositionClass} z-50 w-72 sm:w-80 rounded-2xl overflow-hidden border border-blue-500/45 bg-slate-950/95 backdrop-blur-xl shadow-[0_18px_48px_rgba(2,6,23,0.75)] text-white`}
+        >
+          <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between gap-2 bg-white/[0.03]">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold truncate">{activeCall.title}</p>
+                <p className="text-[10px] font-mono text-slate-400 flex items-center gap-1.5">
+                  <span className="tabular-nums">{formatDuration(elapsedSeconds)}</span>
+                  <span>·</span>
+                  <span>{participants.length} live</span>
+                  {isRecording && (
+                    <span className="text-rose-400 font-semibold animate-pulse">
+                      · REC {formatDuration(recordSeconds)}
+                    </span>
+                  )}
+                </p>
               </div>
-              <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white mt-0.5">
-                {activeCall.title}
-              </h2>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={() => void toggleSelfMic()}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium ${
-                  muted
-                    ? 'bg-rose-600/20 border border-rose-500/40 text-rose-500'
-                    : 'bg-slate-200 dark:bg-white/10 text-slate-900 dark:text-white'
-                }`}
+                onClick={() =>
+                  setPipCorner((c) =>
+                    c === 'bottom-right'
+                      ? 'bottom-left'
+                      : c === 'bottom-left'
+                        ? 'top-right'
+                        : 'bottom-right',
+                  )
+                }
+                title="Move PiP corner"
+                aria-label="Move PiP corner"
+                className="p-1.5 rounded-lg hover:bg-white/10 text-slate-300"
               >
-                {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                {muted ? 'Unmute' : 'Mute'}
+                <Move className="w-3.5 h-3.5" />
               </button>
-
               <button
                 type="button"
-                onClick={() => void toggleSelfCamera()}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium ${
-                  cameraOff
-                    ? 'bg-rose-600/20 border border-rose-500/40 text-rose-500'
-                    : 'bg-slate-200 dark:bg-white/10 text-slate-900 dark:text-white'
-                }`}
+                onClick={() => onOpenConnect?.()}
+                title="Expand to MA² Connect"
+                aria-label="Expand to MA² Connect"
+                className="p-1.5 rounded-lg hover:bg-white/10 text-blue-300"
               >
-                {cameraOff ? <VideoOff className="w-4 h-4" /> : <Video className="w-4 h-4" />}
-                {cameraOff ? 'Camera Off' : 'Camera On'}
-              </button>
-
-              {!cameraOff && (
-                <button
-                  type="button"
-                  onClick={() => void flipCamera()}
-                  title="Switch Front/Back Camera"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-800 dark:text-slate-100 text-xs font-medium"
-                >
-                  <SwitchCamera className="w-4 h-4" />
-                  <span className="hidden sm:inline">Flip</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => (screenSharing ? void stopScreenShare() : setShowScreenConsent(true))}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium ${
-                  screenSharing
-                    ? 'bg-blue-600 text-white'
-                    : 'border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-800 dark:text-slate-100'
-                }`}
-              >
-                <MonitorUp className="w-4 h-4" />
-                {screenSharing ? 'Stop Share' : 'Share Screen'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowInviteModal(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-800 dark:text-slate-100 text-xs font-medium"
-              >
-                <UserPlus className="w-4 h-4" />
-                Invite
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowDevicePanel((v) => !v)}
-                aria-label="Audio and video settings"
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium ${
-                  showDevicePanel
-                    ? 'bg-blue-600/20 border-blue-500/40 text-blue-600 dark:text-blue-300'
-                    : 'border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-800 dark:text-slate-100'
-                }`}
-              >
-                <SlidersHorizontal className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleLeaveCall()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium"
-              >
-                <PhoneOff className="w-4 h-4" />
-                {activeCall.hostUid === currentUser.uid ? 'End Call' : 'Leave'}
+                <Maximize2 className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
 
-          {showDevicePanel && (
-            <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-black/30 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  Microphone
-                </label>
-                <select
-                  value={selectedMicId}
-                  onChange={(e) => void handleSelectMic(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl ma2-input text-xs"
-                >
-                  <option value="">System Default Microphone</option>
-                  {audioInputs.map((d, idx) => (
-                    <option key={d.deviceId || idx} value={d.deviceId}>
-                      {d.label || `Microphone ${idx + 1}`}
-                    </option>
-                  ))}
-                </select>
+          <div
+            onClick={() => onOpenConnect?.()}
+            className="relative aspect-video bg-slate-900 flex items-center justify-center cursor-pointer overflow-hidden"
+          >
+            <video
+              ref={pipVideoRef}
+              autoPlay
+              muted
+              playsInline
+              className={`w-full h-full object-cover ${pipShowsVideo ? 'block' : 'hidden'}`}
+            />
+            {!pipShowsVideo && (
+              <div className="flex flex-col items-center gap-1.5 p-3 text-center">
+                <MemberAvatar
+                  src={primaryRemoteWithVideo?.participant.avatarUrl || currentUser.avatarUrl}
+                  name={primaryRemoteWithVideo?.participant.displayName || currentUser.displayName}
+                  size="md"
+                  isOnline
+                  showPresence
+                />
+                <p className="text-xs font-medium text-white truncate max-w-[200px]">
+                  {primaryRemoteWithVideo?.participant.displayName || 'Waiting for friends...'}
+                </p>
+                <p className="text-[10px] font-mono text-emerald-300">Voice Connected</p>
               </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  Camera
-                </label>
-                <select
-                  value={selectedCamId}
-                  onChange={(e) => void handleSelectCam(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl ma2-input text-xs"
+            )}
+
+            {Object.values(audioBlockedPeers).some(Boolean) && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  unlockAllAudio();
+                }}
+                className="absolute top-2 left-2 px-2 py-1 rounded-lg bg-blue-600 text-[10px] font-medium flex items-center gap-1"
+              >
+                <Volume2 className="w-3 h-3" />
+                Enable Audio
+              </button>
+            )}
+          </div>
+
+          <div className="px-3 py-2 flex items-center justify-between gap-1.5 bg-black/50">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void toggleSelfMic()}
+                aria-label={muted ? 'Unmute' : 'Mute'}
+                className={`p-2 rounded-xl text-xs ${
+                  muted ? 'bg-rose-600/25 text-rose-300' : 'bg-white/10 hover:bg-white/20 text-white'
+                }`}
+              >
+                {muted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void toggleSelfCamera()}
+                aria-label={cameraOff ? 'Turn camera on' : 'Turn camera off'}
+                className={`p-2 rounded-xl text-xs ${
+                  cameraOff
+                    ? 'bg-rose-600/25 text-rose-300'
+                    : 'bg-white/10 hover:bg-white/20 text-white'
+                }`}
+              >
+                {cameraOff ? <VideoOff className="w-3.5 h-3.5" /> : <Video className="w-3.5 h-3.5" />}
+              </button>
+              {isRecording && (
+                <button
+                  type="button"
+                  onClick={stopCallRecording}
+                  title="Stop Recording"
+                  className="px-2.5 py-1.5 rounded-xl bg-rose-600/30 border border-rose-500/40 text-rose-200 text-[10px] font-mono flex items-center gap-1"
                 >
-                  <option value="">System Default Camera</option>
-                  {videoInputs.map((d, idx) => (
-                    <option key={d.deviceId || idx} value={d.deviceId}>
-                      {d.label || `Camera ${idx + 1}`}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <Square className="w-3 h-3 fill-current" />
+                  Stop
+                </button>
+              )}
             </div>
-          )}
 
-          {mediaNotice && (
-            <p className="text-xs px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300">
-              {mediaNotice}
-            </p>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {/* Local preview tile */}
-            <div
-              className={`relative rounded-2xl overflow-hidden bg-slate-950 aspect-video flex flex-col items-center justify-center border transition-colors ${
-                localSpeaking
-                  ? 'border-emerald-400 shadow-[0_0_24px_-6px_rgba(52,211,153,0.75)]'
-                  : 'border-blue-500/40'
-              }`}
+            <button
+              type="button"
+              onClick={() => void handleLeaveCall()}
+              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium inline-flex items-center gap-1"
             >
-              <video
-                ref={localVideoRef}
-                autoPlay
-                muted
-                playsInline
-                className={`w-full h-full object-cover ${
-                  !cameraOff || screenSharing ? 'block' : 'hidden'
-                } ${!screenSharing && facingMode === 'user' ? '-scale-x-100' : ''}`}
-              />
+              <PhoneOff className="w-3.5 h-3.5" />
+              {activeCall.hostUid === currentUser.uid ? 'End' : 'Leave'}
+            </button>
+          </div>
+        </aside>
+      )}
 
-              {cameraOff && !screenSharing && (
-                <div className="flex flex-col items-center gap-2 p-4 text-center">
-                  <div
-                    className={`rounded-full p-1 transition-all ${
-                      localSpeaking
-                        ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950'
-                        : ''
+      {/* Full ConnectView Stage (hidden cleanly while Floating PiP is active so streams persist) */}
+      {!isFloatingPip && (
+        <div className="space-y-6">
+          {/* Active Meeting Stage */}
+          {activeCall && (
+            <section className="ma2-glass rounded-3xl p-5 sm:p-6 space-y-5 border border-blue-500/35">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-emerald-500">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    <span>LIVE {activeCall.callType.toUpperCase()} CALL</span>
+                    <span>·</span>
+                    <span className="tabular-nums">{formatDuration(elapsedSeconds)}</span>
+                    <span>·</span>
+                    <span>Host: {activeCall.hostName}</span>
+                    {isRecording && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-500 font-semibold">
+                        <CircleDot className="w-3 h-3 animate-pulse" />
+                        REC {recordKind.toUpperCase()} {formatDuration(recordSeconds)}
+                      </span>
+                    )}
+                  </div>
+                  <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white mt-0.5">
+                    {activeCall.title}
+                  </h2>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void toggleSelfMic()}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium ${
+                      muted
+                        ? 'bg-rose-600/20 border border-rose-500/40 text-rose-500'
+                        : 'bg-slate-200 dark:bg-white/10 text-slate-900 dark:text-white'
                     }`}
                   >
-                    <MemberAvatar
-                      src={currentUser.avatarUrl}
-                      name={currentUser.displayName}
-                      size="lg"
-                      isOnline
-                      showPresence
-                    />
+                    {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                    {muted ? 'Unmute' : 'Mute'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void toggleSelfCamera()}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium ${
+                      cameraOff
+                        ? 'bg-rose-600/20 border border-rose-500/40 text-rose-500'
+                        : 'bg-slate-200 dark:bg-white/10 text-slate-900 dark:text-white'
+                    }`}
+                  >
+                    {cameraOff ? <VideoOff className="w-4 h-4" /> : <Video className="w-4 h-4" />}
+                    {cameraOff ? 'Camera Off' : 'Camera On'}
+                  </button>
+
+                  {!cameraOff && (
+                    <button
+                      type="button"
+                      onClick={() => void flipCamera()}
+                      title="Switch Front/Back Camera"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-800 dark:text-slate-100 text-xs font-medium"
+                    >
+                      <SwitchCamera className="w-4 h-4" />
+                      <span className="hidden sm:inline">Flip</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      screenSharing ? void stopScreenShare() : setShowScreenConsent(true)
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium ${
+                      screenSharing
+                        ? 'bg-blue-600 text-white'
+                        : 'border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-800 dark:text-slate-100'
+                    }`}
+                  >
+                    <MonitorUp className="w-4 h-4" />
+                    {screenSharing ? 'Stop Share' : 'Share Screen'}
+                  </button>
+
+                  {/* Stream Recording Controls */}
+                  {isRecording ? (
+                    <button
+                      type="button"
+                      onClick={stopCallRecording}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      Stop Rec ({formatDuration(recordSeconds)})
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void startCallRecording('audio')}
+                        title="Record Call Audio to Archive"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-xs font-medium"
+                      >
+                        <CircleDot className="w-3.5 h-3.5" />
+                        Rec Audio
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void startCallRecording('video')}
+                        title="Record Call Video + Audio to Archive"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-xs font-medium"
+                      >
+                        <CircleDot className="w-3.5 h-3.5" />
+                        Rec Video
+                      </button>
+                    </>
+                  )}
+
+                  {onMinimizeToPip && (
+                    <button
+                      type="button"
+                      onClick={onMinimizeToPip}
+                      title="Float Picture-in-Picture and browse MA²"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-800 dark:text-slate-100 text-xs font-medium"
+                    >
+                      <Minimize2 className="w-4 h-4" />
+                      <span className="hidden sm:inline">Float PiP</span>
+                    </button>
+                  )}
+
+                  {typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => void handleBrowserVideoPip()}
+                      title="Browser Picture-in-Picture window"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-800 dark:text-slate-100 text-xs font-medium"
+                    >
+                      <PictureInPicture2 className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowInviteModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-800 dark:text-slate-100 text-xs font-medium"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    Invite
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowDevicePanel((v) => !v)}
+                    aria-label="Audio and video settings"
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium ${
+                      showDevicePanel
+                        ? 'bg-blue-600/20 border-blue-500/40 text-blue-600 dark:text-blue-300'
+                        : 'border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-800 dark:text-slate-100'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleLeaveCall()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium"
+                  >
+                    <PhoneOff className="w-4 h-4" />
+                    {activeCall.hostUid === currentUser.uid ? 'End Call' : 'Leave'}
+                  </button>
+                </div>
+              </div>
+
+              {showDevicePanel && (
+                <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-black/30 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Microphone
+                    </label>
+                    <select
+                      value={selectedMicId}
+                      onChange={(e) => void handleSelectMic(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl ma2-input text-xs"
+                    >
+                      <option value="">System Default Microphone</option>
+                      {audioInputs.map((d, idx) => (
+                        <option key={d.deviceId || idx} value={d.deviceId}>
+                          {d.label || `Microphone ${idx + 1}`}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <p className="text-sm font-semibold text-white">{currentUser.displayName} (You)</p>
-                  <p className="text-[11px] font-mono text-slate-400">
-                    {muted ? 'Muted · Camera off' : 'Voice active · Camera off'}
-                  </p>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Camera
+                    </label>
+                    <select
+                      value={selectedCamId}
+                      onChange={(e) => void handleSelectCam(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl ma2-input text-xs"
+                    >
+                      <option value="">System Default Camera</option>
+                      {videoInputs.map((d, idx) => (
+                        <option key={d.deviceId || idx} value={d.deviceId}>
+                          {d.label || `Camera ${idx + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               )}
 
-              <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between px-3 py-1.5 rounded-xl bg-black/70 text-xs text-white">
-                <span>You {screenSharing && '· Sharing Screen'}</span>
-                {muted ? (
-                  <MicOff className="w-3.5 h-3.5 text-rose-400" />
-                ) : (
-                  <Mic
-                    className={`w-3.5 h-3.5 ${
-                      localSpeaking ? 'text-emerald-300 animate-pulse' : 'text-emerald-400'
-                    }`}
+              {mediaNotice && (
+                <p className="text-xs px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300">
+                  {mediaNotice}
+                </p>
+              )}
+
+              {recordingError && (
+                <p className="text-xs px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-600 dark:text-rose-300">
+                  {recordingError}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {/* Local preview tile */}
+                <div
+                  className={`relative rounded-2xl overflow-hidden bg-slate-950 aspect-video flex flex-col items-center justify-center border transition-colors ${
+                    localSpeaking
+                      ? 'border-emerald-400 shadow-[0_0_24px_-6px_rgba(52,211,153,0.75)]'
+                      : 'border-blue-500/40'
+                  }`}
+                >
+                  <video
+                    ref={localVideoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                    className={`w-full h-full object-cover ${
+                      !cameraOff || screenSharing ? 'block' : 'hidden'
+                    } ${!screenSharing && facingMode === 'user' ? '-scale-x-100' : ''}`}
                   />
+
+                  {cameraOff && !screenSharing && (
+                    <div className="flex flex-col items-center gap-2 p-4 text-center">
+                      <div
+                        className={`rounded-full p-1 transition-all ${
+                          localSpeaking
+                            ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950'
+                            : ''
+                        }`}
+                      >
+                        <MemberAvatar
+                          src={currentUser.avatarUrl}
+                          name={currentUser.displayName}
+                          size="lg"
+                          isOnline
+                          showPresence
+                        />
+                      </div>
+                      <p className="text-sm font-semibold text-white">
+                        {currentUser.displayName} (You)
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-400">
+                        {muted ? 'Muted · Camera off' : 'Voice active · Camera off'}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between px-3 py-1.5 rounded-xl bg-black/70 text-xs text-white">
+                    <span>You {screenSharing && '· Sharing Screen'}</span>
+                    {muted ? (
+                      <MicOff className="w-3.5 h-3.5 text-rose-400" />
+                    ) : (
+                      <Mic
+                        className={`w-3.5 h-3.5 ${
+                          localSpeaking ? 'text-emerald-300 animate-pulse' : 'text-emerald-400'
+                        }`}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {participants
+                  .filter((p) => p.uid !== currentUser.uid)
+                  .map((p) => (
+                    <RemoteMediaTile
+                      key={p.uid}
+                      participant={p}
+                      stream={remoteStreams[p.uid]}
+                      connectionState={peerStates[p.uid]}
+                      audioBlocked={Boolean(audioBlockedPeers[p.uid])}
+                      onUnlockAudio={unlockAllAudio}
+                      isHost={activeCall.hostUid === p.uid}
+                      canModerate={isHostOrAdmin}
+                      onToggleMuteParticipant={(target) => {
+                        void updateDoc(doc(db, 'calls', activeCall.id, 'participants', target.uid), {
+                          muted: !target.muted,
+                          updatedAt: serverTimestamp(),
+                        });
+                      }}
+                      onKickParticipant={(uid) => {
+                        void deleteDoc(doc(db, 'calls', activeCall.id, 'participants', uid));
+                        void updateDoc(doc(db, 'calls', activeCall.id), {
+                          participantIds: activeCall.participantIds.filter((id) => id !== uid),
+                          updatedAt: serverTimestamp(),
+                        });
+                      }}
+                      onReconnectPeer={(uid) => void handleReconnectPeer(uid)}
+                    />
+                  ))}
+
+                {participants.filter((p) => p.uid !== currentUser.uid).length === 0 && (
+                  <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/15 aspect-video flex flex-col items-center justify-center p-6 text-center space-y-2 bg-slate-100/40 dark:bg-white/[0.02]">
+                    <PhoneCall className="w-6 h-6 text-blue-500 animate-pulse" />
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Waiting for friends to join...
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Invited members receive a live banner &amp; notification to join right away.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* Recorded Call Preview & Private Media Archive Saver */}
+          {recordedArtifact && (
+            <section className="ma2-glass rounded-3xl p-5 sm:p-6 space-y-4 border border-emerald-500/35">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Archive className="w-4 h-4 text-emerald-500" />
+                    Call Recording Ready ({recordedArtifact.kind.toUpperCase()} ·{' '}
+                    {formatDuration(recordedArtifact.durationSec)})
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Review your recording and save it securely to your MA² Private Media Archive.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    URL.revokeObjectURL(recordedArtifact.previewUrl);
+                    setRecordedArtifact(null);
+                    setRecordingSavedMsg('');
+                    setRecordingError('');
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-white/15 text-xs text-slate-600 dark:text-slate-300"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Discard
+                </button>
+              </div>
+
+              {recordedArtifact.kind === 'audio' ? (
+                <audio src={recordedArtifact.previewUrl} controls className="w-full" />
+              ) : (
+                <video
+                  src={recordedArtifact.previewUrl}
+                  controls
+                  playsInline
+                  className="w-full max-h-80 rounded-2xl bg-black object-contain"
+                />
+              )}
+
+              {recordingError && (
+                <p className="text-xs px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-600 dark:text-rose-300">
+                  {recordingError}
+                </p>
+              )}
+
+              {recordingSavedMsg && (
+                <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-700 dark:text-emerald-200">
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4" />
+                    {recordingSavedMsg}
+                  </span>
+                  {onOpenArchive && (
+                    <button
+                      type="button"
+                      onClick={onOpenArchive}
+                      className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-medium"
+                    >
+                      Open MA² Archive
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Lock className="w-3.5 h-3.5 text-slate-400" />
+                  <select
+                    value={recordingVisibility}
+                    onChange={(e) =>
+                      setRecordingVisibility(e.target.value as 'restricted' | 'circle')
+                    }
+                    className="px-3 py-2 rounded-xl ma2-input text-xs"
+                  >
+                    <option value="restricted">Private Archive (Call Participants Only)</option>
+                    <option value="circle">Circle Archive (All Approved Friends)</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={recordedArtifact.previewUrl}
+                    download={`ma2-${recordedArtifact.kind}-recording-${Date.now()}.webm`}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-xs font-medium text-slate-800 dark:text-slate-100"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download Copy
+                  </a>
+                  <button
+                    type="button"
+                    disabled={savingRecording || Boolean(recordingSavedMsg)}
+                    onClick={() => void handleSaveRecordingToArchive()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    {savingRecording
+                      ? 'Saving to Archive...'
+                      : recordingSavedMsg
+                        ? 'Saved in Archive'
+                        : 'Save to Private Media Archive'}
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* WebRTC STUN/TURN & Signaling Diagnostic Connection Tester */}
+          <section className="ma2-glass rounded-3xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Activity className="w-4 h-4 text-blue-500" />
+                <div>
+                  <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                    WebRTC Connection &amp; ICE Diagnostics
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Verify STUN/TURN server candidates, Firestore call signaling, and mic/camera readiness before calling.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDiagnostics(true);
+                    void runIceAndSignalingDiagnostics();
+                  }}
+                  disabled={iceDiag?.running}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-medium"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${iceDiag?.running ? 'animate-spin' : ''}`} />
+                  {iceDiag?.running ? 'Testing...' : 'Run Connection Test'}
+                </button>
+                {iceDiag && (
+                  <button
+                    type="button"
+                    onClick={() => setShowDiagnostics((v) => !v)}
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 text-xs text-slate-700 dark:text-slate-300"
+                  >
+                    {showDiagnostics ? 'Hide' : 'Details'}
+                  </button>
                 )}
               </div>
             </div>
 
-            {participants
-              .filter((p) => p.uid !== currentUser.uid)
-              .map((p) => (
-                <RemoteMediaTile
-                  key={p.uid}
-                  participant={p}
-                  stream={remoteStreams[p.uid]}
-                  connectionState={peerStates[p.uid]}
-                  isHost={activeCall.hostUid === p.uid}
-                  canModerate={isHostOrAdmin}
-                  onToggleMuteParticipant={(target) => {
-                    void updateDoc(doc(db, 'calls', activeCall.id, 'participants', target.uid), {
-                      muted: !target.muted,
-                      updatedAt: serverTimestamp(),
-                    });
-                  }}
-                  onKickParticipant={(uid) => {
-                    void deleteDoc(doc(db, 'calls', activeCall.id, 'participants', uid));
-                    void updateDoc(doc(db, 'calls', activeCall.id), {
-                      participantIds: activeCall.participantIds.filter((id) => id !== uid),
-                      updatedAt: serverTimestamp(),
-                    });
-                  }}
-                  onReconnectPeer={(uid) => void handleReconnectPeer(uid)}
-                />
-              ))}
+            {showDiagnostics && iceDiag && (
+              <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-white/10">
+                <div
+                  className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                    iceDiag.verdict === 'ready'
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200'
+                      : iceDiag.verdict === 'warning'
+                        ? 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-200'
+                        : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-200'
+                  }`}
+                >
+                  <span className="font-medium">{iceDiag.verdictMessage}</span>
+                  <span className="font-mono text-[10px] shrink-0">Tested {iceDiag.ranAt}</span>
+                </div>
 
-            {participants.filter((p) => p.uid !== currentUser.uid).length === 0 && (
-              <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/15 aspect-video flex flex-col items-center justify-center p-6 text-center space-y-2 bg-slate-100/40 dark:bg-white/[0.02]">
-                <PhoneCall className="w-6 h-6 text-blue-500 animate-pulse" />
-                <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Waiting for friends to join...
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Invited members receive a live banner &amp; notification to join right away.
-                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 rounded-2xl border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-black/30 space-y-1">
+                    <p className="text-[10px] font-mono uppercase text-slate-500">
+                      Firestore Signaling
+                    </p>
+                    <p
+                      className={`font-semibold ${
+                        iceDiag.signalingOk
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-500'
+                      }`}
+                    >
+                      {iceDiag.signalingOk ? 'Connected' : 'Failed'}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500">
+                      {iceDiag.signalingLatencyMs !== null
+                        ? `${iceDiag.signalingLatencyMs} ms RTT`
+                        : '—'}
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-2xl border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-black/30 space-y-1">
+                    <p className="text-[10px] font-mono uppercase text-slate-500">
+                      STUN Server Candidates
+                    </p>
+                    <p
+                      className={`font-semibold ${
+                        iceDiag.srflxCandidates > 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-500'
+                      }`}
+                    >
+                      {iceDiag.srflxCandidates} srflx · {iceDiag.hostCandidates} host
+                    </p>
+                    <p className="text-[11px] text-slate-500 truncate" title={iceDiag.stunSummary}>
+                      {iceDiag.iceGatherLatencyMs !== null
+                        ? `Gathered in ${iceDiag.iceGatherLatencyMs} ms`
+                        : '—'}
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-2xl border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-black/30 space-y-1">
+                    <p className="text-[10px] font-mono uppercase text-slate-500">
+                      TURN Relay &amp; Protocols
+                    </p>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      {iceDiag.relayCandidates > 0
+                        ? `${iceDiag.relayCandidates} relay`
+                        : 'STUN P2P (0 relay)'}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 truncate" title={iceDiag.turnSummary}>
+                      {iceDiag.protocols.length > 0 ? iceDiag.protocols.join(' / ') : 'Checking'}
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-2xl border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-black/30 space-y-1">
+                    <p className="text-[10px] font-mono uppercase text-slate-500">
+                      Devices &amp; Context
+                    </p>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      {iceDiag.micCount} Mic · {iceDiag.camCount} Cam
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 truncate">
+                      {iceDiag.secureContext ? 'HTTPS OK' : 'No HTTPS'} · {iceDiag.micPermission}/
+                      {iceDiag.camPermission}
+                    </p>
+                  </div>
+                </div>
               </div>
             )}
-          </div>
-        </section>
-      )}
+          </section>
 
-      {/* Start a Call + Active Invitations */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <form
-          onSubmit={handleStartCall}
-          className="lg:col-span-5 ma2-glass rounded-3xl p-6 space-y-4"
-        >
-          <div className="flex items-center gap-2">
-            <PhoneCall className="w-4 h-4 text-blue-500" />
-            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-              Start Private Call or Meeting
-            </h2>
-          </div>
+          {/* Start a Call + Active Invitations */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form
+              onSubmit={handleStartCall}
+              className="lg:col-span-5 ma2-glass rounded-3xl p-6 space-y-4"
+            >
+              <div className="flex items-center gap-2">
+                <PhoneCall className="w-4 h-4 text-blue-500" />
+                <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                  Start Private Call or Meeting
+                </h2>
+              </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Call / Meeting Title
-            </label>
-            <input
-              type="text"
-              maxLength={80}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Evening Study Huddle or Weekend Catchup"
-              className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm"
-            />
-          </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Call / Meeting Title
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g. Evening Study Huddle or Weekend Catchup"
+                  className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm"
+                />
+              </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-              Call Format
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'voice', label: 'Voice Call', icon: Mic },
-                  { id: 'video', label: 'Video Call', icon: Video },
-                  { id: 'group', label: 'Group Meet', icon: Users },
-                ] as const
-              ).map((t) => {
-                const Icon = t.icon;
-                return (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Call Format
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'voice', label: 'Voice Call', icon: Mic },
+                      { id: 'video', label: 'Video Call', icon: Video },
+                      { id: 'group', label: 'Group Meet', icon: Users },
+                    ] as const
+                  ).map((t) => {
+                    const Icon = t.icon;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setCallType(t.id)}
+                        className={`py-2 px-2 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                          callType === t.id
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        {t.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Invite Friends ({selectedInvitees.length === 0 ? 'All Circle' : selectedInvitees.length})
+                </label>
+                <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                  {friends
+                    .filter((f) => f.uid !== currentUser.uid)
+                    .map((f) => (
+                      <label
+                        key={f.uid}
+                        className="flex items-center justify-between gap-2 p-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 truncate">
+                          <MemberAvatar
+                            src={f.avatarUrl}
+                            name={f.displayName}
+                            size="xs"
+                            isOnline={f.isOnline}
+                            showPresence
+                          />
+                          <span className="truncate font-medium text-slate-900 dark:text-white">
+                            {f.displayName}
+                          </span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={selectedInvitees.includes(f.uid)}
+                          onChange={() => toggleInvitee(f.uid)}
+                          className="w-4 h-4 accent-blue-600"
+                        />
+                      </label>
+                    ))}
+                </div>
+              </div>
+
+              {/* Live Pre-Call Camera Check */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
                   <button
-                    key={t.id}
                     type="button"
-                    onClick={() => setCallType(t.id)}
-                    className={`py-2 px-2 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
-                      callType === t.id
-                        ? 'bg-blue-600 text-white border-blue-600'
-                        : 'border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                    onClick={() => setPreCallCamOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+                      preCallCamOpen
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-200'
+                        : 'border-slate-300 dark:border-white/15 bg-white/50 dark:bg-white/5 text-slate-700 dark:text-slate-200'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
-                    {t.label}
+                    <Video className="w-3.5 h-3.5 text-emerald-500" />
+                    {preCallCamOpen ? 'Stop Live Camera Preview' : 'Turn Camera Live (Preview)'}
                   </button>
-                );
-              })}
-            </div>
-          </div>
+                  {preCallCamOpen && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-white/15 text-xs text-slate-700 dark:text-slate-200"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Flip
+                    </button>
+                  )}
+                </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-              Invite Friends ({selectedInvitees.length === 0 ? 'All Circle' : selectedInvitees.length})
-            </label>
-            <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
-              {friends
-                .filter((f) => f.uid !== currentUser.uid)
-                .map((f) => (
-                  <label
-                    key={f.uid}
-                    className="flex items-center justify-between gap-2 p-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2 truncate">
-                      <MemberAvatar
-                        src={f.avatarUrl}
-                        name={f.displayName}
-                        size="xs"
-                        isOnline={f.isOnline}
-                        showPresence
-                      />
-                      <span className="truncate font-medium text-slate-900 dark:text-white">
-                        {f.displayName}
-                      </span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={selectedInvitees.includes(f.uid)}
-                      onChange={() => toggleInvitee(f.uid)}
-                      className="w-4 h-4 accent-blue-600"
+                {preCallCamOpen && (
+                  <div className="relative rounded-2xl overflow-hidden bg-slate-950 aspect-video border border-emerald-500/40">
+                    <video
+                      ref={preCallVideoRef}
+                      autoPlay
+                      muted
+                      playsInline
+                      className={`w-full h-full object-cover ${
+                        facingMode === 'user' ? '-scale-x-100' : ''
+                      }`}
                     />
-                  </label>
-                ))}
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={creating}
-            className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium"
-          >
-            {creating
-              ? 'Connecting...'
-              : `Start ${callType === 'voice' ? 'Voice' : callType === 'video' ? 'Video' : 'Group'} Call`}
-          </button>
-        </form>
-
-        {/* Active Calls + Meeting History */}
-        <div className="lg:col-span-7 space-y-6">
-          <section className="ma2-glass rounded-3xl p-6 space-y-4">
-            <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-              Active Calls &amp; Invitations ({liveCalls.length})
-            </h3>
-            {liveCalls.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                No active voice or video calls right now. Launch one to invite your friends!
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {liveCalls.map((c) => {
-                  const canEnd = c.hostUid === currentUser.uid || isAdmin;
-                  return (
-                    <div
-                      key={c.id}
-                      className="p-4 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-3"
-                    >
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                          {c.title}
-                        </p>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 font-mono">
-                          {c.callType.toUpperCase()} · Host: {c.hostName} · {c.participantIds.length}{' '}
-                          active
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void handleJoinCall(c)}
-                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium"
-                        >
-                          {activeCallId === c.id ? 'In Call' : 'Join Call'}
-                        </button>
-                        {canEnd && (
-                          <button
-                            type="button"
-                            onClick={() => void handleEndLiveCallFromList(c)}
-                            className="px-3 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-xs font-medium"
-                          >
-                            End
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          <section className="ma2-glass rounded-3xl p-6 space-y-4">
-            <div className="flex items-center gap-2">
-              <History className="w-4 h-4 text-violet-500" />
-              <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-                Meeting History ({historyCalls.length})
-              </h3>
-            </div>
-            {historyCalls.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Completed calls and group meetings appear here automatically.
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-200 dark:divide-white/10 max-h-64 overflow-y-auto">
-                {historyCalls.map((h) => (
-                  <div key={h.id} className="py-3 flex items-center justify-between gap-3 text-xs">
-                    <div className="min-w-0">
-                      <p className="font-semibold text-slate-900 dark:text-white truncate">
-                        {h.title}
-                      </p>
-                      <p className="text-slate-500 dark:text-slate-400 truncate">
-                        {h.callType} · Host: {h.hostName} · Participants:{' '}
-                        {(h.participantNames || []).join(', ')}
-                      </p>
-                    </div>
-                    <span className="font-mono text-[11px] text-slate-400 shrink-0 flex items-center gap-1">
-                      <Clock className="w-3 h-3" />
-                      {formatRelativeTime(h.startedAt)}
+                    <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-black/70 text-[10px] font-mono text-emerald-300">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      LIVE CAMERA
                     </span>
+                    {preCallCamErr && (
+                      <div className="absolute inset-0 bg-black/80 flex items-center justify-center p-4 text-center text-xs text-rose-300">
+                        {preCallCamErr}
+                      </div>
+                    )}
                   </div>
-                ))}
+                )}
               </div>
-            )}
-          </section>
-        </div>
-      </div>
 
-      {/* Invite Friends During Active Call Modal */}
-      {showInviteModal && activeCall && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowInviteModal(false)}
-        >
-          <div
-            className="ma2-glass rounded-3xl p-6 max-w-md w-full space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-                Invite Friends to Call
-              </h3>
               <button
-                type="button"
-                onClick={() => setShowInviteModal(false)}
-                className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/15 text-xs"
+                type="submit"
+                disabled={creating}
+                className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium"
               >
-                Done
+                {creating
+                  ? 'Connecting...'
+                  : `Start ${callType === 'voice' ? 'Voice' : callType === 'video' ? 'Video' : 'Group'} Call`}
               </button>
-            </div>
-            <div className="max-h-64 overflow-y-auto space-y-2">
-              {friends
-                .filter((f) => f.uid !== currentUser.uid)
-                .map((f) => {
-                  const invited = activeCall.invitedUids.includes(f.uid);
-                  const joined = participants.some((p) => p.uid === f.uid);
-                  return (
-                    <div
-                      key={f.uid}
-                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <MemberAvatar
-                          src={f.avatarUrl}
-                          name={f.displayName}
-                          size="xs"
-                          isOnline={f.isOnline}
-                          showPresence
-                        />
-                        <span className="truncate font-medium text-slate-900 dark:text-white">
-                          {f.displayName}
+            </form>
+
+            {/* Active Calls + Meeting History */}
+            <div className="lg:col-span-7 space-y-6">
+              <section className="ma2-glass rounded-3xl p-6 space-y-4">
+                <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                  Active Calls &amp; Invitations ({liveCalls.length})
+                </h3>
+                {liveCalls.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    No active voice or video calls right now. Launch one to invite your friends!
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {liveCalls.map((c) => {
+                      const canEnd = c.hostUid === currentUser.uid || isAdmin;
+                      return (
+                        <div
+                          key={c.id}
+                          className="p-4 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-3"
+                        >
+                          <div>
+                            <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                              {c.title}
+                            </p>
+                            <p className="text-xs text-slate-600 dark:text-slate-300 font-mono">
+                              {c.callType.toUpperCase()} · Host: {c.hostName} ·{' '}
+                              {c.participantIds.length} active
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleJoinCall(c)}
+                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium"
+                            >
+                              {activeCallId === c.id ? 'In Call' : 'Join Call'}
+                            </button>
+                            {canEnd && (
+                              <button
+                                type="button"
+                                onClick={() => void handleEndLiveCallFromList(c)}
+                                className="px-3 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-xs font-medium"
+                              >
+                                End
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <section className="ma2-glass rounded-3xl p-6 space-y-4">
+                <div className="flex items-center gap-2">
+                  <History className="w-4 h-4 text-violet-500" />
+                  <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                    Meeting History ({historyCalls.length})
+                  </h3>
+                </div>
+                {historyCalls.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Completed calls and group meetings appear here automatically.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-200 dark:divide-white/10 max-h-64 overflow-y-auto">
+                    {historyCalls.map((h) => (
+                      <div key={h.id} className="py-3 flex items-center justify-between gap-3 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 dark:text-white truncate">
+                            {h.title}
+                          </p>
+                          <p className="text-slate-500 dark:text-slate-400 truncate">
+                            {h.callType} · Host: {h.hostName} · Participants:{' '}
+                            {(h.participantNames || []).join(', ')}
+                          </p>
+                        </div>
+                        <span className="font-mono text-[11px] text-slate-400 shrink-0 flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {formatRelativeTime(h.startedAt)}
                         </span>
                       </div>
-                      {joined ? (
-                        <span className="text-emerald-500 font-mono text-[11px]">In Call</span>
-                      ) : invited ? (
-                        <span className="text-slate-400 font-mono text-[11px]">Invited</span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void handleInviteMoreFriend(f.uid)}
-                          className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium"
-                        >
-                          Ring
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
+                    ))}
+                  </div>
+                )}
+              </section>
             </div>
           </div>
-        </div>
-      )}
 
-      {/* Explicit Screen Share Consent Modal */}
-      {showScreenConsent && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowScreenConsent(false)}
-        >
-          <div
-            className="ma2-glass rounded-3xl p-6 max-w-md w-full space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center gap-2.5 text-blue-500">
-              <Shield className="w-5 h-5" />
-              <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-                Confirm Screen Sharing
-              </h3>
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              By proceeding, your selected browser tab, window, or screen will be broadcast live to
-              everyone inside this private MA² Connect call.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowScreenConsent(false)}
-                className="px-4 py-2 rounded-xl border border-slate-300 dark:border-white/15 text-xs text-slate-700 dark:text-slate-300"
+          {/* Invite Friends During Active Call Modal */}
+          {showInviteModal && activeCall && (
+            <div
+              className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+              onClick={() => setShowInviteModal(false)}
+            >
+              <div
+                className="ma2-glass rounded-3xl p-6 max-w-md w-full space-y-4"
+                onClick={(e) => e.stopPropagation()}
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void startConsentedScreenShare()}
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
-              >
-                I Consent — Share Screen
-              </button>
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                    Invite Friends to Call
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowInviteModal(false)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/15 text-xs"
+                  >
+                    Done
+                  </button>
+                </div>
+                <div className="max-h-64 overflow-y-auto space-y-2">
+                  {friends
+                    .filter((f) => f.uid !== currentUser.uid)
+                    .map((f) => {
+                      const invited = activeCall.invitedUids.includes(f.uid);
+                      const joined = participants.some((p) => p.uid === f.uid);
+                      return (
+                        <div
+                          key={f.uid}
+                          className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <MemberAvatar
+                              src={f.avatarUrl}
+                              name={f.displayName}
+                              size="xs"
+                              isOnline={f.isOnline}
+                              showPresence
+                            />
+                            <span className="truncate font-medium text-slate-900 dark:text-white">
+                              {f.displayName}
+                            </span>
+                          </div>
+                          {joined ? (
+                            <span className="text-emerald-500 font-mono text-[11px]">In Call</span>
+                          ) : invited ? (
+                            <span className="text-slate-400 font-mono text-[11px]">Invited</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void handleInviteMoreFriend(f.uid)}
+                              className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium"
+                            >
+                              Ring
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
             </div>
-          </div>
+          )}
+
+          {/* Explicit Screen Share Consent Modal */}
+          {showScreenConsent && (
+            <div
+              className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+              onClick={() => setShowScreenConsent(false)}
+            >
+              <div
+                className="ma2-glass rounded-3xl p-6 max-w-md w-full space-y-4"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center gap-2.5 text-blue-500">
+                  <Shield className="w-5 h-5" />
+                  <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                    Confirm Screen Sharing
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  By proceeding, your selected browser tab, window, or screen will be broadcast live
+                  to everyone inside this private MA² Connect call.
+                </p>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowScreenConsent(false)}
+                    className="px-4 py-2 rounded-xl border border-slate-300 dark:border-white/15 text-xs text-slate-700 dark:text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void startConsentedScreenShare()}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
+                  >
+                    I Consent — Share Screen
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
-    </div>
+    </>
   );
 }

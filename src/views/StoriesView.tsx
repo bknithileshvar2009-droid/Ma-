@@ -13,7 +13,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { CircleDot, Eye, Lock, Plus, Trash2, Users, X } from 'lucide-react';
+import { Camera, CircleDot, Eye, Lock, Plus, Trash2, Users, X } from 'lucide-react';
 import {
   OperationType,
   db,
@@ -24,6 +24,7 @@ import {
 } from '../lib/firebase';
 import { uploadPrivateMedia } from '../lib/media';
 import type { PlatformSettings, Profile, StoryItem, StoryView } from '../types/ma2';
+import { LiveCameraModal } from '../components/LiveCameraModal';
 import { MemberAvatar } from '../components/MemberAvatar';
 
 interface StoriesViewProps {
@@ -49,6 +50,7 @@ export function StoriesView({
   const [allowedUids, setAllowedUids] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const [activeStoryId, setActiveStoryId] = useState<string | null>(null);
   const [viewers, setViewers] = useState<StoryView[]>([]);
@@ -122,12 +124,16 @@ export function StoriesView({
     return unsub;
   }, [activeStory?.id, currentUser.uid, currentUser.displayName, currentUser.avatarUrl]);
 
-  const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const applyCapturedFile = (file: File) => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setSelectedFile(file);
     setPreviewUrl(URL.createObjectURL(file));
+  };
+
+  const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    applyCapturedFile(file);
     e.target.value = '';
   };
 
@@ -216,6 +222,13 @@ export function StoriesView({
         )}
       </div>
 
+      <LiveCameraModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={applyCapturedFile}
+        title="MA² Story Live Camera"
+      />
+
       {composerOpen && canUpload && (
         <form onSubmit={handlePublishStory} className="ma2-glass rounded-3xl p-6 space-y-4">
           <div className="flex items-center justify-between">
@@ -248,6 +261,14 @@ export function StoriesView({
                   </div>
                 )}
               </label>
+              <button
+                type="button"
+                onClick={() => setCameraOpen(true)}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-medium text-emerald-700 dark:text-emerald-200 transition-colors"
+              >
+                <Camera className="w-4 h-4 text-emerald-500" />
+                Capture with Live Camera
+              </button>
             </div>
 
             <div className="space-y-4">

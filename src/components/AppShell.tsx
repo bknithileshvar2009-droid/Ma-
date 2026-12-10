@@ -288,7 +288,10 @@ export function AppShell({
           })}
         </nav>
 
-        <div className="p-3 border-t border-slate-200 dark:border-white/10">
+        <div className="p-3 border-t border-slate-200 dark:border-white/10 space-y-2">
+          <div className={collapsed ? 'flex justify-center' : ''}>
+            <PWAInstallButton fullWidth={!collapsed} iconOnly={collapsed} />
+          </div>
           <button
             type="button"
             onClick={() => handleNav('profile')}
@@ -524,6 +527,9 @@ export function AppShell({
                   </button>
                 );
               })}
+            </div>
+            <div className="pt-2 border-t border-slate-200 dark:border-white/10">
+              <PWAInstallButton fullWidth />
             </div>
           </div>
         </div>

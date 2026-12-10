@@ -49,6 +49,7 @@ import {
   toMillis,
 } from '../lib/firebase';
 import { uploadPrivateMedia, uploadVoiceNote } from '../lib/media';
+import { LiveCameraModal } from '../components/LiveCameraModal';
 import type {
   AppNotification,
   ChatMessage,
@@ -93,6 +94,7 @@ export function MessagesView({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [previewImage, setPreviewImage] = useState<string | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   // Voice recording
   const [recording, setRecording] = useState(false);
@@ -274,9 +276,7 @@ export function MessagesView({
     }
   };
 
-  const handlePickChatMedia = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const uploadStagedChatFile = async (file: File) => {
     setError('');
     setUploadingMedia(true);
     try {
@@ -287,8 +287,14 @@ export function MessagesView({
       setError(err instanceof Error ? err.message : 'Could not attach media.');
     } finally {
       setUploadingMedia(false);
-      e.target.value = '';
     }
+  };
+
+  const handlePickChatMedia = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await uploadStagedChatFile(file);
   };
 
   const toggleVoiceRecording = async () => {
@@ -1393,6 +1399,16 @@ export function MessagesView({
 
               <button
                 type="button"
+                onClick={() => setCameraOpen(true)}
+                disabled={uploadingMedia}
+                title="Live camera photo or video"
+                className="min-w-[40px] min-h-[40px] rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-300 shrink-0 transition-colors disabled:opacity-50"
+              >
+                <Camera className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => void toggleVoiceRecording()}
                 disabled={uploadingMedia}
                 title={recording ? 'Stop voice recording' : 'Record voice message'}
@@ -1796,6 +1812,12 @@ export function MessagesView({
           />
         </div>
       )}
+      <LiveCameraModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={(file) => void uploadStagedChatFile(file)}
+        title="MA² Chat Live Camera"
+      />
     </div>
   );
 }

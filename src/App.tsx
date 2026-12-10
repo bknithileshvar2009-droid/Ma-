@@ -4,6 +4,7 @@ import {
   addDoc,
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -15,11 +16,11 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
   OperationType,
   auth,
   db,
   handleFirestoreError,
+  isBootstrappedAdminEmail,
   makeSafeId,
   toMillis,
 } from './lib/firebase';
@@ -132,6 +133,8 @@ function Ma2App() {
   const [universeRooms, setUniverseRooms] = useState<UniverseRoom[]>([]);
   const [calls, setCalls] = useState<CallSession[]>([]);
   const [dismissedCallIds, setDismissedCallIds] = useState<string[]>([]);
+  const [liveCallId, setLiveCallId] = useState<string | null>(null);
+  const [lastNonConnectTab, setLastNonConnectTab] = useState<NavSection>('universe');
   const [workspaces, setWorkspaces] = useState<WorkspaceDoc[]>([]);
   const [workspaceTasks, setWorkspaceTasks] = useState<WorkspaceTask[]>([]);
   const [gamificationProfiles, setGamificationProfiles] = useState<GamificationProfile[]>([]);
@@ -219,7 +222,7 @@ function Ma2App() {
 
   const isBootstrappedAdmin =
     Boolean(firebaseUser?.emailVerified) &&
-    firebaseUser?.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+    isBootstrappedAdminEmail(firebaseUser?.email);
 
   const isAdmin = Boolean(
     profile && (profile.role === 'admin' || hasAdminDoc || isBootstrappedAdmin),
@@ -237,6 +240,77 @@ function Ma2App() {
       (profile.status === 'approved' || isAdmin) &&
       !maintenanceBlocked,
   );
+
+  // Ensure bootstrapped admins always have synchronized admin records even if they registered earlier as a member
+  useEffect(() => {
+    if (!isBootstrappedAdmin || !firebaseUser?.emailVerified || !profile) return;
+    if (profile.role === 'admin' && profile.status === 'approved' && hasAdminDoc) return;
+
+    let cancelled = false;
+    const syncAdminRights = async () => {
+      try {
+        const now = serverTimestamp();
+        if (!hasAdminDoc) {
+          await setDoc(doc(db, 'admins', profile.uid), {
+            uid: profile.uid,
+            grantedBy: profile.uid,
+            createdAt: now,
+          });
+        }
+        if (profile.role !== 'admin' || profile.status !== 'approved') {
+          await updateDoc(doc(db, 'profiles', profile.uid), {
+            role: 'admin',
+            status: 'approved',
+            updatedAt: now,
+          });
+        }
+        const membershipRef = doc(db, 'memberships', profile.uid);
+        const membershipSnap = await getDoc(membershipRef);
+        if (membershipSnap.exists()) {
+          const mData = membershipSnap.data() as { role?: string; status?: string };
+          if (mData.role !== 'admin' || mData.status !== 'approved') {
+            await updateDoc(membershipRef, {
+              role: 'admin',
+              status: 'approved',
+              reviewedBy: profile.uid,
+              updatedAt: now,
+            });
+          }
+        } else {
+          await setDoc(membershipRef, {
+            uid: profile.uid,
+            username: profile.username,
+            displayName: profile.displayName,
+            status: 'approved',
+            role: 'admin',
+            inviteCode: profile.inviteCode || 'FOUNDER',
+            reviewedBy: profile.uid,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.warn('Bootstrapped admin sync skipped:', err);
+        }
+      }
+    };
+
+    void syncAdminRights();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isBootstrappedAdmin,
+    firebaseUser?.emailVerified,
+    profile?.uid,
+    profile?.role,
+    profile?.status,
+    profile?.username,
+    profile?.displayName,
+    profile?.inviteCode,
+    hasAdminDoc,
+  ]);
 
   // Redirect non-admins if an admin disables the currently active module
   useEffect(() => {
@@ -963,6 +1037,7 @@ function Ma2App() {
             activeTab={activeTab}
             onSelectTab={(tab) => {
               if (tab === 'admin' && !isAdmin) return;
+              if (tab !== 'connect') setLastNonConnectTab(tab);
               setActiveTab(tab);
             }}
             unreadNotifications={unreadNotifications}
@@ -1031,7 +1106,7 @@ function Ma2App() {
               />
             )}
 
-            {activeTab === 'connect' && (
+            {(activeTab === 'connect' || liveCallId !== null) && (
               <ConnectView
                 currentUser={profile}
                 isAdmin={isAdmin}
@@ -1039,6 +1114,11 @@ function Ma2App() {
                 calls={calls}
                 initialCallId={pendingCallId}
                 onClearInitialCallId={() => setPendingCallId(null)}
+                isFloatingPip={activeTab !== 'connect'}
+                onActiveCallChange={setLiveCallId}
+                onMinimizeToPip={() => setActiveTab(lastNonConnectTab)}
+                onOpenConnect={() => setActiveTab('connect')}
+                onOpenArchive={() => setActiveTab('archive')}
               />
             )}
 

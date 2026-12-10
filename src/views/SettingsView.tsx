@@ -174,7 +174,7 @@ export function SettingsView({ profile }: SettingsViewProps) {
               MA² Personalization Studio
             </h2>
           </div>
-          <PWAInstallButton />
+          <PWAInstallButton showInstalledStatus />
         </div>
 
         {/* Light / Dark Theme */}

@@ -191,3 +191,36 @@ export async function uploadWorkspaceFile(
   }
 }
 
+export async function uploadCallRecording(
+  blob: Blob,
+  kind: 'audio' | 'video',
+  uid: string,
+): Promise<{ url: string; fileName: string; storageMode: 'storage' | 'inline' }> {
+  const mime = blob.type || (kind === 'video' ? 'video/webm' : 'audio/webm');
+  const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const fileName = `ma2-call-${kind}-${stamp}.${ext}`;
+
+  if (blob.size > 35 * 1024 * 1024) {
+    throw new Error('Recording exceeds 35 MB limit. Please download locally instead.');
+  }
+
+  try {
+    const storageRef = ref(storage, `ma2/call_recordings/${uid}_${Date.now()}.${ext}`);
+    const uploadTask = uploadBytes(storageRef, blob, { contentType: mime });
+    const url = await Promise.race([
+      uploadTask.then((snap) => getDownloadURL(snap.ref)),
+      new Promise<string>((_, reject) => setTimeout(() => reject(new Error('storage-timeout')), 8000)),
+    ]);
+    return { url, fileName, storageMode: 'storage' };
+  } catch {
+    const dataUrl = await readFileAsDataUrl(blob);
+    if (dataUrl.length > 630000) {
+      throw new Error(
+        'Recording exceeds 450 KB inline fallback when Firebase Storage rules are disabled. Use "Download Copy" to save this file locally.',
+      );
+    }
+    return { url: dataUrl, fileName, storageMode: 'inline' };
+  }
+}
+

@@ -14,6 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  Camera,
   Check,
   Edit3,
   Heart,
@@ -25,6 +26,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { LiveCameraModal } from '../components/LiveCameraModal';
 import {
   OperationType,
   db,
@@ -60,6 +62,7 @@ export function FeedView({
   const [postKind, setPostKind] = useState<'memory' | 'status'>('status');
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState('');
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const [filter, setFilter] = useState<'all' | 'status' | 'memory'>('all');
   const [likedMap, setLikedMap] = useState<Record<string, boolean>>({});
@@ -132,13 +135,17 @@ export function FeedView({
     return unsub;
   }, [openCommentsId]);
 
-  const handlePickMedia = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const applyCapturedFile = (file: File) => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setSelectedFile(file);
     setPreviewUrl(URL.createObjectURL(file));
     setPostKind('memory');
+  };
+
+  const handlePickMedia = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    applyCapturedFile(file);
     e.target.value = '';
   };
 
@@ -368,12 +375,20 @@ export function FeedView({
               {error && <p className="text-xs text-rose-500 dark:text-rose-300">{error}</p>}
 
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
                     <ImagePlus className="w-4 h-4 text-blue-500" />
                     Photo / Video
                     <input type="file" accept="image/*,video/*" onChange={handlePickMedia} className="hidden" />
                   </label>
+                  <button
+                    type="button"
+                    onClick={() => setCameraOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-medium text-emerald-700 dark:text-emerald-200"
+                  >
+                    <Camera className="w-4 h-4 text-emerald-500" />
+                    Live Camera
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPostKind(postKind === 'memory' ? 'status' : 'memory')}
@@ -397,6 +412,13 @@ export function FeedView({
           </div>
         </form>
       )}
+
+      <LiveCameraModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={applyCapturedFile}
+        title="MA² Feed Live Camera"
+      />
 
       {/* Filter Bar */}
       <div className="flex items-center justify-between gap-4">

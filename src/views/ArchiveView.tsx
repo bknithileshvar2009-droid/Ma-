@@ -7,7 +7,9 @@ import {
   Calendar,
   Download,
   FileText,
+  Film,
   Images,
+  Lock,
   Megaphone,
   Search,
   Sparkles,
@@ -34,7 +36,14 @@ interface ArchiveViewProps {
   studySessions: StudySession[];
 }
 
-type ArchiveFilter = 'all' | 'favorites' | 'posts' | 'media' | 'announcements' | 'workspaces';
+type ArchiveFilter =
+  | 'all'
+  | 'recordings'
+  | 'favorites'
+  | 'posts'
+  | 'media'
+  | 'announcements'
+  | 'workspaces';
 
 export function ArchiveView({
   currentUser,
@@ -80,11 +89,30 @@ export function ArchiveView({
 
   const q = search.trim().toLowerCase();
 
+  const isCallRecordingDoc = (w: WorkspaceDoc) =>
+    w.docType === 'file' &&
+    Boolean(w.sharedFileUrl) &&
+    (w.sharedFileName.startsWith('ma2-call-') ||
+      w.sharedFileUrl.startsWith('data:audio/') ||
+      w.sharedFileUrl.startsWith('data:video/') ||
+      w.sharedFileUrl.includes('call_recordings'));
+
+  const filteredRecordings = useMemo(() => {
+    if (filter !== 'all' && filter !== 'recordings') return [];
+    return workspaces.filter((w) => {
+      if (!isCallRecordingDoc(w)) return false;
+      if (!q) return true;
+      return `${w.title} ${w.content} ${w.ownerName} ${w.sharedFileName}`.toLowerCase().includes(q);
+    });
+  }, [workspaces, filter, q]);
+
   const filteredPosts = useMemo(() => {
     return posts.filter((p) => {
       if (filter === 'favorites' && !favoriteIds.has(p.id)) return false;
       if (filter === 'media' && p.mediaType === 'status') return false;
-      if (filter === 'announcements' || filter === 'workspaces') return false;
+      if (filter === 'announcements' || filter === 'workspaces' || filter === 'recordings') {
+        return false;
+      }
       if (monthFilter !== 'all' && p.createdAt) {
         const ym = new Date(p.createdAt.toMillis()).toISOString().slice(0, 7);
         if (ym !== monthFilter) return false;
@@ -108,6 +136,7 @@ export function ArchiveView({
   const filteredWorkspaces = useMemo(() => {
     if (filter !== 'all' && filter !== 'workspaces') return [];
     return workspaces.filter((w) => {
+      if (isCallRecordingDoc(w)) return false;
       if (!q) return true;
       return `${w.title} ${w.content} ${w.ownerName}`.toLowerCase().includes(q);
     });
@@ -234,6 +263,7 @@ export function ArchiveView({
           {(
             [
               { id: 'all', label: 'All Archive' },
+              { id: 'recordings', label: 'Call Recordings' },
               { id: 'favorites', label: `Saved Favorites (${favoriteIds.size})` },
               { id: 'media', label: 'Photos & Videos' },
               { id: 'posts', label: 'Posts' },
@@ -256,6 +286,75 @@ export function ArchiveView({
           ))}
         </div>
       </section>
+
+      {/* Private Call Recordings */}
+      {filteredRecordings.length > 0 && (
+        <section className="ma2-glass rounded-3xl p-5 space-y-3">
+          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+            <Film className="w-4 h-4 text-emerald-500" />
+            Private Call Recordings ({filteredRecordings.length})
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {filteredRecordings.map((rec) => {
+              const isAudio =
+                rec.sharedFileName.includes('-audio-') ||
+                rec.sharedFileUrl.startsWith('data:audio/');
+              return (
+                <div
+                  key={rec.id}
+                  className="p-4 rounded-2xl border border-slate-200 dark:border-white/10 bg-white/70 dark:bg-white/[0.03] space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {rec.title}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        Recorded by {rec.ownerName} · {formatRelativeTime(rec.createdAt)}
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[10px] font-mono shrink-0">
+                      <Lock className="w-2.5 h-2.5" />
+                      {rec.visibility === 'restricted' ? 'Private' : 'Circle'}
+                    </span>
+                  </div>
+
+                  {isAudio ? (
+                    <audio src={rec.sharedFileUrl} controls className="w-full" />
+                  ) : (
+                    <video
+                      src={rec.sharedFileUrl}
+                      controls
+                      playsInline
+                      className="w-full max-h-56 rounded-xl bg-black object-contain"
+                    />
+                  )}
+
+                  {rec.content && (
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 whitespace-pre-line">
+                      {rec.content}
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-[10px] font-mono text-slate-400 truncate">
+                      {rec.sharedFileName}
+                    </span>
+                    <a
+                      href={rec.sharedFileUrl}
+                      download={rec.sharedFileName || 'ma2-recording.webm'}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/15 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-white/10 shrink-0"
+                    >
+                      <Download className="w-3 h-3" />
+                      Download
+                    </a>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Results Grid */}
       {filteredAnnouncements.length > 0 && (
@@ -364,6 +463,7 @@ export function ArchiveView({
             );
           })}
           {filteredPosts.length === 0 &&
+            filteredRecordings.length === 0 &&
             filteredAnnouncements.length === 0 &&
             filteredWorkspaces.length === 0 && (
               <p className="sm:col-span-2 lg:col-span-3 text-center text-xs text-slate-500 py-8">

@@ -25,6 +25,7 @@ import {
   toMillis,
 } from '../lib/firebase';
 import { uploadPrivateMedia } from '../lib/media';
+import { LiveCameraModal } from '../components/LiveCameraModal';
 import type {
   CircleEvent,
   GalleryPost,
@@ -73,6 +74,7 @@ export function ProfileView({
   const [savedMsg, setSavedMsg] = useState('');
   const [copiedId, setCopiedId] = useState(false);
   const [error, setError] = useState('');
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'memories' | 'activity' | 'privacy'>('memories');
 
   useEffect(() => {
@@ -129,10 +131,7 @@ export function ProfileView({
     return list.sort((a, b) => toMillis(b.time) - toMillis(a.time)).slice(0, 12);
   }, [myPosts, events, gameScores, studySessions, profile.uid]);
 
-  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const uploadAvatarFile = async (file: File) => {
     setUploadingMedia(true);
     setError('');
     setSavedMsg('');
@@ -151,6 +150,13 @@ export function ProfileView({
     } finally {
       setUploadingMedia(false);
     }
+  };
+
+  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await uploadAvatarFile(file);
   };
 
   const handleRemoveAvatar = async () => {
@@ -337,6 +343,15 @@ export function ProfileView({
                   {uploadingMedia ? 'Updating Photo...' : 'Change Photo'}
                   <input type="file" accept="image/*" onChange={handleAvatarChange} className="hidden" />
                 </label>
+                <button
+                  type="button"
+                  disabled={uploadingMedia}
+                  onClick={() => setCameraOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-xs font-medium text-emerald-700 dark:text-emerald-200"
+                >
+                  <Camera className="w-3.5 h-3.5 text-emerald-500" />
+                  Take Live Photo
+                </button>
                 {avatarUrl && (
                   <button
                     type="button"
@@ -690,6 +705,13 @@ export function ProfileView({
           </div>
         )}
       </section>
+      <LiveCameraModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={(file) => void uploadAvatarFile(file)}
+        allowVideo={false}
+        title="Take Live Profile Photo"
+      />
     </div>
   );
 }

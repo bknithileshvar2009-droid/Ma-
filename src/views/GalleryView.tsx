@@ -14,6 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  Camera,
   Check,
   Edit3,
   Film,
@@ -26,6 +27,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { LiveCameraModal } from '../components/LiveCameraModal';
 import {
   OperationType,
   db,
@@ -60,6 +62,7 @@ export function GalleryView({
   const [previewUrl, setPreviewUrl] = useState('');
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const [activePostId, setActivePostId] = useState<string | null>(null);
   const [comments, setComments] = useState<CommentItem[]>([]);
@@ -146,13 +149,17 @@ export function GalleryView({
     return unsub;
   }, [activePostId]);
 
-  const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const applyCapturedFile = (file: File) => {
     setError('');
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setSelectedFile(file);
     setPreviewUrl(URL.createObjectURL(file));
+  };
+
+  const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    applyCapturedFile(file);
     e.target.value = '';
   };
 
@@ -341,22 +348,39 @@ export function GalleryView({
           </div>
 
           {canUpload ? (
-            <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white cursor-pointer self-start sm:self-auto transition-colors">
-              <ImagePlus className="w-4 h-4" />
-              {selectedFile ? 'Choose Different Media' : 'Upload Photo / Video'}
-              <input
-                type="file"
-                accept="image/*,video/*"
-                onChange={handleFilePick}
-                className="hidden"
-              />
-            </label>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => setCameraOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-medium text-emerald-700 dark:text-emerald-200 transition-colors"
+              >
+                <Camera className="w-4 h-4 text-emerald-500" />
+                Live Camera
+              </button>
+              <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white cursor-pointer transition-colors">
+                <ImagePlus className="w-4 h-4" />
+                {selectedFile ? 'Choose Different Media' : 'Upload Photo / Video'}
+                <input
+                  type="file"
+                  accept="image/*,video/*"
+                  onChange={handleFilePick}
+                  className="hidden"
+                />
+              </label>
+            </div>
           ) : (
             <span className="text-xs text-slate-500 dark:text-slate-400">
               Uploads paused by administrator
             </span>
           )}
         </div>
+
+        <LiveCameraModal
+          open={cameraOpen}
+          onClose={() => setCameraOpen(false)}
+          onCapture={applyCapturedFile}
+          title="MA² Gallery Live Camera"
+        />
 
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-black/40 border border-slate-300/60 dark:border-white/10 w-fit">
           {(

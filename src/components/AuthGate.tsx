@@ -28,12 +28,12 @@ import {
   Wrench,
 } from 'lucide-react';
 import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
   OperationType,
   auth,
   db,
   googleAuthProvider,
   handleFirestoreError,
+  isBootstrappedAdminEmail,
   toMillis,
 } from '../lib/firebase';
 import { uploadPrivateMedia } from '../lib/media';
@@ -104,7 +104,7 @@ export function AuthGate({
 
   const isFounder =
     Boolean(firebaseUser?.emailVerified) &&
-    firebaseUser?.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+    isBootstrappedAdminEmail(firebaseUser?.email);
 
   const normalizeUsername = (val: string) =>
     val.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
@@ -195,7 +195,7 @@ export function AuthGate({
       throw new Error('Display name is required.');
     }
 
-    const founderMode = user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+    const founderMode = isBootstrappedAdminEmail(user.email);
 
     if (!founderMode && !cleanCode) {
       throw new Error('A valid invitation code from the administrator is required.');
@@ -342,7 +342,7 @@ export function AuthGate({
     setSuggestSignup(false);
 
     const cleanEmail = email.trim();
-    const isFounderEmail = cleanEmail.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+    const isFounderEmail = isBootstrappedAdminEmail(cleanEmail);
     const cleanCode = inviteCode.trim().toUpperCase();
     const cleanUsername = normalizeUsername(username);
 
@@ -1012,7 +1012,7 @@ export function AuthGate({
               </div>
 
               <form onSubmit={handleRegisterWithEmail} className="space-y-3">
-                {email.trim().toLowerCase() !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() && (
+                {!isBootstrappedAdminEmail(email) && (
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                       Invitation Code
