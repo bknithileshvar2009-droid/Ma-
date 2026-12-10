@@ -1051,7 +1051,7 @@ service cloud.firestore {
           (isBootstrappedAdmin() && incoming().role == 'admin' && incoming().status == 'approved') ||
           (
             incoming().role == 'member' &&
-            incoming().status == 'pending' &&
+            incoming().status in ['approved', 'pending'] &&
             incoming().inviteCode is string &&
             incoming().inviteCode.size() >= 4 &&
             incoming().inviteCode.size() <= 32 &&

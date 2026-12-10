@@ -1,18 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
-  Activity,
   Award,
   Ban,
-  Cake,
   Camera,
   Check,
   CheckCircle2,
   Copy,
-  Heart,
-  Images,
-  Music,
-  QrCode,
   Save,
   Sparkles,
   Trash2,
@@ -20,7 +14,6 @@ import {
 import {
   OperationType,
   db,
-  formatRelativeTime,
   handleFirestoreError,
   toMillis,
 } from '../lib/firebase';
@@ -35,7 +28,6 @@ import type {
   ProfileVisibility,
   StudySession,
 } from '../types/ma2';
-import { UNLOCKABLE_FRAMES } from '../components/CustomAvatar';
 import { MemberAvatar } from '../components/MemberAvatar';
 
 interface ProfileViewProps {
@@ -48,26 +40,13 @@ interface ProfileViewProps {
   onNavigate?: (tab: NavSection) => void;
 }
 
-export function ProfileView({
-  profile,
-  friends,
-  posts,
-  events,
-  gameScores,
-  studySessions,
-  onNavigate,
-}: ProfileViewProps) {
+export function ProfileView({ profile, friends }: ProfileViewProps) {
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [bio, setBio] = useState(profile.bio);
   const [customBadge, setCustomBadge] = useState(profile.customBadge || '');
   const [avatarUrl, setAvatarUrl] = useState(profile.avatarUrl);
   const [coverUrl, setCoverUrl] = useState(profile.coverUrl || '');
   const [visibility, setVisibility] = useState<ProfileVisibility>(profile.profileVisibility);
-  const [birthday, setBirthday] = useState(profile.birthday || '');
-  const [anniversaryDate, setAnniversaryDate] = useState(profile.anniversaryDate || '');
-  const [favoriteTrack, setFavoriteTrack] = useState(profile.favoriteTrack || '');
-  const [musicTasteText, setMusicTasteText] = useState((profile.musicTaste || []).join(', '));
-  const [activeFrame, setActiveFrame] = useState(profile.activeFrame || 'classic');
 
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -75,7 +54,6 @@ export function ProfileView({
   const [copiedId, setCopiedId] = useState(false);
   const [error, setError] = useState('');
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<'memories' | 'activity' | 'privacy'>('memories');
 
   useEffect(() => {
     setAvatarUrl(profile.avatarUrl);
@@ -87,50 +65,6 @@ export function ProfileView({
 
   const ma2Id = `MA2-${profile.uid.slice(0, 8).toUpperCase()}`;
 
-  const myPosts = useMemo(
-    () =>
-      posts
-        .filter((p) => p.authorId === profile.uid)
-        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)),
-    [posts, profile.uid],
-  );
-
-  const myActivity = useMemo(() => {
-    const list = [
-      ...myPosts.map((p) => ({
-        id: `p_${p.id}`,
-        label: p.mediaType === 'status' ? 'Posted status update' : `Shared ${p.mediaType} memory`,
-        detail: p.caption || 'Circle post',
-        time: p.createdAt,
-      })),
-      ...events
-        .filter((ev) => ev.creatorId === profile.uid)
-        .map((ev) => ({
-          id: `e_${ev.id}`,
-          label: 'Created event',
-          detail: ev.title,
-          time: ev.createdAt,
-        })),
-      ...gameScores
-        .filter((g) => g.uid === profile.uid)
-        .map((g) => ({
-          id: `g_${g.id}`,
-          label: `Scored +${g.score} pts (${g.gameType})`,
-          detail: g.details,
-          time: g.createdAt,
-        })),
-      ...studySessions
-        .filter((s) => s.uid === profile.uid)
-        .map((s) => ({
-          id: `s_${s.id}`,
-          label: `Completed ${s.minutes}m study session`,
-          detail: s.subject,
-          time: s.createdAt,
-        })),
-    ];
-    return list.sort((a, b) => toMillis(b.time) - toMillis(a.time)).slice(0, 12);
-  }, [myPosts, events, gameScores, studySessions, profile.uid]);
-
   const uploadAvatarFile = async (file: File) => {
     setUploadingMedia(true);
     setError('');
@@ -139,12 +73,11 @@ export function ProfileView({
       const uploaded = await uploadPrivateMedia(file, 'avatars', profile.uid);
       if (uploaded.mediaType !== 'image') throw new Error('Profile picture must be an image.');
       setAvatarUrl(uploaded.url);
-      // Persist immediately so avatar updates live across every view right away
       await updateDoc(doc(db, 'profiles', profile.uid), {
         avatarUrl: uploaded.url,
         updatedAt: serverTimestamp(),
       });
-      setSavedMsg('Profile picture updated across MA².');
+      setSavedMsg('Profile picture updated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update profile picture.');
     } finally {
@@ -206,12 +139,6 @@ export function ProfileView({
     setSaving(true);
     setSavedMsg('');
     setError('');
-    const tasteList = musicTasteText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .slice(0, 10);
-
     try {
       await updateDoc(doc(db, 'profiles', profile.uid), {
         displayName: displayName.trim().slice(0, 64),
@@ -220,14 +147,9 @@ export function ProfileView({
         avatarUrl,
         coverUrl,
         profileVisibility: visibility,
-        birthday: birthday.trim().slice(0, 10),
-        anniversaryDate: anniversaryDate.trim().slice(0, 10),
-        favoriteTrack: favoriteTrack.trim().slice(0, 120),
-        musicTaste: tasteList,
-        activeFrame,
         updatedAt: serverTimestamp(),
       });
-      setSavedMsg('Profile & Identity saved across the circle.');
+      setSavedMsg('Profile saved.');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `profiles/${profile.uid}`);
     } finally {
@@ -253,19 +175,17 @@ export function ProfileView({
         day: 'numeric',
         year: 'numeric',
       })
-    : 'Founding Member';
+    : 'Member';
 
   const blockedProfiles = (profile.blockedUids || [])
     .map((uid) => friends.find((f) => f.uid === uid))
     .filter((f): f is Profile => Boolean(f));
 
-  const unlockedFrames = profile.unlockedFrames?.length ? profile.unlockedFrames : ['classic'];
-
   return (
-    <div className="max-w-4xl space-y-6">
+    <div className="max-w-3xl mx-auto w-full space-y-6">
       {/* Profile Hero Card */}
-      <div className="ma2-glass rounded-3xl overflow-hidden">
-        <div className="relative h-40 sm:h-52 bg-gradient-to-r from-blue-700/40 via-violet-700/40 to-slate-900 overflow-hidden">
+      <div className="rounded-3xl border border-slate-200/90 dark:border-white/10 bg-white/90 dark:bg-[#0D1322]/90 backdrop-blur-xl overflow-hidden">
+        <div className="relative h-36 sm:h-44 bg-gradient-to-r from-blue-600/35 via-indigo-600/30 to-slate-900 overflow-hidden">
           {coverUrl && (
             <img
               src={coverUrl}
@@ -281,7 +201,7 @@ export function ProfileView({
           </label>
         </div>
 
-        <div className="p-6 sm:p-7 flex flex-col sm:flex-row sm:items-end justify-between gap-5 -mt-12 relative">
+        <div className="p-6 flex flex-col sm:flex-row sm:items-end justify-between gap-5 -mt-12 relative">
           <div className="flex flex-col sm:flex-row sm:items-end gap-4">
             <div className="relative self-start">
               <MemberAvatar
@@ -293,10 +213,15 @@ export function ProfileView({
               />
               <label
                 title="Upload profile picture"
-                className="absolute -bottom-1 -right-1 w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center cursor-pointer border-2 border-white dark:border-[#080C17] shadow"
+                className="absolute -bottom-1 -right-1 w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center cursor-pointer border-2 border-white dark:border-[#0D1322] shadow"
               >
                 <Camera className="w-4 h-4" />
-                <input type="file" accept="image/*" onChange={handleAvatarChange} className="hidden" />
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleAvatarChange}
+                  className="hidden"
+                />
               </label>
             </div>
             <div className="pt-2">
@@ -305,14 +230,14 @@ export function ProfileView({
                   {profile.displayName}
                 </h2>
                 {customBadge && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-violet-600/15 border border-violet-500/30 text-xs font-medium text-violet-700 dark:text-violet-200">
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400">
                     <Sparkles className="w-3 h-3" />
                     {customBadge}
                   </span>
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                <p className="text-sm font-mono text-blue-600 dark:text-blue-300">
+                <p className="text-sm font-mono text-blue-600 dark:text-blue-400">
                   @{profile.username}
                 </p>
                 <span className="text-slate-400">·</span>
@@ -324,9 +249,9 @@ export function ProfileView({
                     setTimeout(() => setCopiedId(false), 1500);
                   }}
                   className="inline-flex items-center gap-1 text-xs font-mono text-slate-600 dark:text-slate-300 hover:text-blue-500"
-                  title="Copy MA² Member ID"
+                  title="Copy MA² ID"
                 >
-                  <span>ID: {ma2Id}</span>
+                  <span>{ma2Id}</span>
                   {copiedId ? (
                     <Check className="w-3 h-3 text-emerald-500" />
                   ) : (
@@ -335,69 +260,52 @@ export function ProfileView({
                 </button>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                {profile.role === 'admin' ? 'Administrator' : 'Approved Member'} · Joined {joinedLabel}
+                Joined {joinedLabel}
               </p>
-              <div className="flex flex-wrap items-center gap-2 mt-2">
-                <label className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-600/15 border border-blue-500/30 text-xs font-medium text-blue-700 dark:text-blue-200 cursor-pointer">
+              <div className="flex flex-wrap items-center gap-2 mt-3">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600/10 border border-blue-500/25 text-xs font-medium text-blue-700 dark:text-blue-300 cursor-pointer hover:bg-blue-600/15 transition-colors">
                   <Camera className="w-3.5 h-3.5" />
-                  {uploadingMedia ? 'Updating Photo...' : 'Change Photo'}
-                  <input type="file" accept="image/*" onChange={handleAvatarChange} className="hidden" />
+                  {uploadingMedia ? 'Updating...' : 'Change Photo'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleAvatarChange}
+                    className="hidden"
+                  />
                 </label>
                 <button
                   type="button"
                   disabled={uploadingMedia}
                   onClick={() => setCameraOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-xs font-medium text-emerald-700 dark:text-emerald-200"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
                 >
                   <Camera className="w-3.5 h-3.5 text-emerald-500" />
-                  Take Live Photo
+                  Live Photo
                 </button>
                 {avatarUrl && (
                   <button
                     type="button"
                     disabled={uploadingMedia}
                     onClick={() => void handleRemoveAvatar()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/15 text-xs text-slate-600 dark:text-slate-300 hover:text-rose-500"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs text-slate-500 dark:text-slate-400 hover:text-rose-500 transition-colors"
                   >
-                    <Trash2 className="w-3 h-3" />
+                    <Trash2 className="w-3.5 h-3.5" />
                     Remove
-                  </button>
-                )}
-                {onNavigate && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('digital_id')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-slate-300 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500/40"
-                  >
-                    <QrCode className="w-3.5 h-3.5 text-blue-500" />
-                    View Digital ID
                   </button>
                 )}
               </div>
             </div>
           </div>
-
-          <div className="flex items-center gap-5 text-left sm:text-right">
-            <div>
-              <p className="font-mono text-xl font-bold text-slate-900 dark:text-white tabular-nums">
-                {myPosts.length}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">Posts</p>
-            </div>
-            <div>
-              <p className="font-mono text-xl font-bold text-slate-900 dark:text-white tabular-nums">
-                {studySessions.filter((s) => s.uid === profile.uid).reduce((a, s) => a + s.minutes, 0)}m
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">Study Focus</p>
-            </div>
-          </div>
         </div>
       </div>
 
-      {/* Edit Form */}
-      <form onSubmit={handleSave} className="ma2-glass rounded-3xl p-6 sm:p-7 space-y-5">
+      {/* Edit Profile Form */}
+      <form
+        onSubmit={handleSave}
+        className="rounded-3xl border border-slate-200/90 dark:border-white/10 bg-white/90 dark:bg-[#0D1322]/90 backdrop-blur-xl p-6 space-y-5"
+      >
         <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-          Customize Identity, Celebrations &amp; Vibes
+          Edit Profile
         </h3>
 
         {error && <p className="text-xs text-rose-600 dark:text-rose-300">{error}</p>}
@@ -425,16 +333,16 @@ export function ProfileView({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-              Custom Status Badge
+              Status Tag
             </label>
             <div className="relative">
-              <Award className="w-4 h-4 text-violet-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Award className="w-4 h-4 text-blue-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 maxLength={40}
                 value={customBadge}
                 onChange={(e) => setCustomBadge(e.target.value)}
-                placeholder="e.g. Night Owl, Quiz Champ"
+                placeholder="e.g. Available, Busy, Traveling"
                 className="w-full pl-9 pr-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
               />
             </div>
@@ -443,128 +351,44 @@ export function ProfileView({
 
         <div>
           <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-            Bio
+            About / Bio
           </label>
           <textarea
             rows={3}
             maxLength={300}
             value={bio}
             onChange={(e) => setBio(e.target.value)}
-            placeholder="Share something with your friends..."
+            placeholder="Write a short bio..."
             className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500 resize-none"
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-              <Cake className="w-3.5 h-3.5 text-rose-500" />
-              Birthday (shown in MA² Celebrations)
-            </label>
-            <input
-              type="date"
-              value={birthday}
-              onChange={(e) => setBirthday(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
-            />
-          </div>
-          <div>
-            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-              <Heart className="w-3.5 h-3.5 text-amber-500" />
-              Friendship Anniversary Date
-            </label>
-            <input
-              type="date"
-              value={anniversaryDate}
-              onChange={(e) => setAnniversaryDate(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-              <Music className="w-3.5 h-3.5 text-blue-500" />
-              Favorite Track / Anthem
-            </label>
-            <input
-              type="text"
-              maxLength={120}
-              value={favoriteTrack}
-              onChange={(e) => setFavoriteTrack(e.target.value)}
-              placeholder="e.g. Midnight City — M83"
-              className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-              Music Genres (comma-separated)
-            </label>
-            <input
-              type="text"
-              value={musicTasteText}
-              onChange={(e) => setMusicTasteText(e.target.value)}
-              placeholder="Lo-fi, Synthwave, Indie"
-              className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
-            />
-          </div>
-        </div>
-
         <div>
           <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-            Active Digital ID &amp; Avatar Frame (unlock more in XP &amp; Badges)
+            Bio Visibility
           </label>
-          <div className="flex flex-wrap gap-2">
-            {UNLOCKABLE_FRAMES.map((frame) => {
-              const unlocked = unlockedFrames.includes(frame.id) || frame.id === 'classic';
-              return (
-                <button
-                  key={frame.id}
-                  type="button"
-                  disabled={!unlocked}
-                  onClick={() => setActiveFrame(frame.id)}
-                  className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
-                    activeFrame === frame.id
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : unlocked
-                        ? 'border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-700 dark:text-slate-200'
-                        : 'border-slate-200 dark:border-white/5 text-slate-400 opacity-50 cursor-not-allowed'
-                  }`}
-                >
-                  {frame.label} {!unlocked && `(Lv ${frame.minLevel})`}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-            Profile Visibility
-          </label>
-          <div className="flex gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => setVisibility('circle')}
-              className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-medium transition-colors ${
+              className={`min-h-[42px] py-2 px-3 rounded-xl border text-xs font-semibold transition-colors ${
                 visibility === 'circle'
-                  ? 'bg-blue-600/20 border-blue-500/40 text-slate-900 dark:text-white'
+                  ? 'bg-blue-600/15 border-blue-500/40 text-blue-700 dark:text-white'
                   : 'bg-slate-100/70 dark:bg-black/30 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
               }`}
             >
-              Full Circle Profile
+              Show Bio
             </button>
             <button
               type="button"
               onClick={() => setVisibility('minimal')}
-              className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-medium transition-colors ${
+              className={`min-h-[42px] py-2 px-3 rounded-xl border text-xs font-semibold transition-colors ${
                 visibility === 'minimal'
-                  ? 'bg-blue-600/20 border-blue-500/40 text-slate-900 dark:text-white'
+                  ? 'bg-blue-600/15 border-blue-500/40 text-blue-700 dark:text-white'
                   : 'bg-slate-100/70 dark:bg-black/30 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
               }`}
             >
-              Minimal Bio Hidden
+              Hide Bio
             </button>
           </div>
         </div>
@@ -572,145 +396,61 @@ export function ProfileView({
         <button
           type="submit"
           disabled={saving || uploadingMedia}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition-colors"
+          className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold transition-colors"
         >
           <Save className="w-4 h-4" />
-          {uploadingMedia ? 'Uploading Media...' : saving ? 'Saving...' : 'Save Profile'}
+          {uploadingMedia ? 'Uploading...' : saving ? 'Saving...' : 'Save Changes'}
         </button>
       </form>
 
-      {/* Shared Memories, Recent Activity & Blocked Management */}
-      <section className="ma2-glass rounded-3xl p-6 space-y-4">
-        <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-black/40 border border-slate-300/60 dark:border-white/10 w-fit">
-          <button
-            type="button"
-            onClick={() => setActiveTab('memories')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium ${
-              activeTab === 'memories'
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            <Images className="w-3.5 h-3.5" />
-            Shared Memories ({myPosts.filter((p) => p.mediaType !== 'status').length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('activity')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium ${
-              activeTab === 'activity'
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5" />
-            Recent Activity ({myActivity.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('privacy')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium ${
-              activeTab === 'privacy'
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            <Ban className="w-3.5 h-3.5" />
-            Blocked ({blockedProfiles.length})
-          </button>
+      {/* Blocked Contacts */}
+      <section className="rounded-3xl border border-slate-200/90 dark:border-white/10 bg-white/90 dark:bg-[#0D1322]/90 backdrop-blur-xl p-6 space-y-4">
+        <div className="flex items-center gap-2">
+          <Ban className="w-4 h-4 text-slate-500" />
+          <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+            Blocked Contacts ({blockedProfiles.length})
+          </h3>
         </div>
 
-        {activeTab === 'memories' && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {myPosts.filter((p) => p.mediaType !== 'status').length === 0 ? (
-              <p className="col-span-full text-xs text-slate-500 dark:text-slate-400 py-4">
-                No photos or videos shared yet.
-              </p>
-            ) : (
-              myPosts
-                .filter((p) => p.mediaType !== 'status')
-                .map((p) => (
-                  <div
-                    key={p.id}
-                    className="aspect-square rounded-xl overflow-hidden bg-black border border-slate-200 dark:border-white/10"
-                  >
-                    {p.mediaType === 'video' ? (
-                      <video src={p.mediaUrl} className="w-full h-full object-cover" muted />
-                    ) : (
-                      <img
-                        src={p.mediaUrl}
-                        alt={p.caption || 'Memory'}
-                        className="w-full h-full object-cover"
-                      />
-                    )}
+        {blockedProfiles.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            You haven&apos;t blocked anyone.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {blockedProfiles.map((bp) => (
+              <div
+                key={bp.uid}
+                className="p-3 rounded-xl border border-slate-200 dark:border-white/10 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-2.5">
+                  <MemberAvatar src={bp.avatarUrl} name={bp.displayName} size="xs" />
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                      {bp.displayName}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500">@{bp.username}</p>
                   </div>
-                ))
-            )}
-          </div>
-        )}
-
-        {activeTab === 'activity' && (
-          <div className="divide-y divide-slate-200 dark:divide-white/10">
-            {myActivity.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400 py-4">
-                No recent actions recorded yet.
-              </p>
-            ) : (
-              myActivity.map((item) => (
-                <div key={item.id} className="py-3 flex items-center justify-between gap-3 text-xs">
-                  <div className="min-w-0">
-                    <p className="font-semibold text-slate-900 dark:text-white">{item.label}</p>
-                    <p className="text-slate-500 dark:text-slate-400 truncate">{item.detail}</p>
-                  </div>
-                  <span className="font-mono text-[11px] text-slate-400 shrink-0">
-                    {formatRelativeTime(item.time)}
-                  </span>
                 </div>
-              ))
-            )}
-          </div>
-        )}
-
-        {activeTab === 'privacy' && (
-          <div className="space-y-3">
-            {blockedProfiles.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400 py-4">
-                You haven&apos;t blocked any circle members.
-              </p>
-            ) : (
-              blockedProfiles.map((bp) => (
-                <div
-                  key={bp.uid}
-                  className="p-3 rounded-xl border border-slate-200 dark:border-white/10 flex items-center justify-between gap-3"
+                <button
+                  type="button"
+                  onClick={() => void unblockMember(bp.uid)}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
                 >
-                  <div className="flex items-center gap-2.5">
-                    <MemberAvatar src={bp.avatarUrl} name={bp.displayName} size="xs" />
-                    <div>
-                      <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                        {bp.displayName}
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-500">@{bp.username}</p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void unblockMember(bp.uid)}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium"
-                  >
-                    Unblock
-                  </button>
-                </div>
-              ))
-            )}
+                  Unblock
+                </button>
+              </div>
+            ))}
           </div>
         )}
       </section>
+
       <LiveCameraModal
         open={cameraOpen}
         onClose={() => setCameraOpen(false)}
         onCapture={(file) => void uploadAvatarFile(file)}
         allowVideo={false}
-        title="Take Live Profile Photo"
+        title="Take Profile Photo"
       />
     </div>
   );

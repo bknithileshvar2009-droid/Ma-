@@ -12,17 +12,16 @@ import {
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   AlertCircle,
+  ArrowRight,
   Camera,
   CheckCircle2,
-  Clock,
   KeyRound,
-  Lock,
   LogIn,
   LogOut,
   Mail,
   Moon,
   RefreshCw,
-  ShieldCheck,
+  ShieldAlert,
   Sun,
   UserPlus,
   Wrench,
@@ -34,11 +33,10 @@ import {
   googleAuthProvider,
   handleFirestoreError,
   isBootstrappedAdminEmail,
-  toMillis,
 } from '../lib/firebase';
 import { uploadPrivateMedia } from '../lib/media';
 import { usePersonalization } from '../lib/personalization';
-import type { Invitation, PlatformSettings, Profile } from '../types/ma2';
+import type { PlatformSettings, Profile } from '../types/ma2';
 import { BrandMark } from './BrandMark';
 import { MemberAvatar } from './MemberAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -55,6 +53,18 @@ interface AuthGateProps {
 
 type AuthTab = 'signin' | 'register' | 'reset';
 
+const DRAFT_KEY_PREFIX = 'ma2_signup_draft_';
+
+function isPermissionDenied(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code || '';
+  const msg = (err as { message?: string }).message || '';
+  return (
+    code.includes('permission-denied') ||
+    msg.toLowerCase().includes('missing or insufficient permissions')
+  );
+}
+
 export function AuthGate({
   firebaseUser,
   profile,
@@ -65,17 +75,10 @@ export function AuthGate({
   onProfileCreated,
 }: AuthGateProps) {
   const { theme, setTheme } = usePersonalization();
-  const [tab, setTab] = useState<AuthTab>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('invite') ? 'register' : 'signin';
-  });
+  const [tab, setTab] = useState<AuthTab>('signin');
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [inviteCode, setInviteCode] = useState(() => {
-    const params = new URLSearchParams(window.location.search);
-    return (params.get('invite') || '').toUpperCase();
-  });
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [bio, setBio] = useState('');
@@ -88,17 +91,37 @@ export function AuthGate({
   const [suggestSignup, setSuggestSignup] = useState(false);
 
   useEffect(() => {
-    if (firebaseUser) {
-      if (!displayName && firebaseUser.displayName) {
+    if (!firebaseUser) return;
+    let draft: { username?: string; displayName?: string } = {};
+    try {
+      const raw = sessionStorage.getItem(`${DRAFT_KEY_PREFIX}${firebaseUser.uid}`);
+      if (raw) draft = JSON.parse(raw) as { username?: string; displayName?: string };
+    } catch {
+      // ignore storage errors
+    }
+
+    if (!displayName) {
+      if (draft.displayName) {
+        setDisplayName(draft.displayName);
+      } else if (firebaseUser.displayName) {
         setDisplayName(firebaseUser.displayName);
+      } else if (firebaseUser.email) {
+        setDisplayName(firebaseUser.email.split('@')[0]);
       }
-      if (!username && firebaseUser.email) {
-        const prefix = firebaseUser.email.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    }
+    if (!username) {
+      if (draft.username) {
+        setUsername(draft.username);
+      } else if (firebaseUser.email) {
+        const prefix = firebaseUser.email
+          .split('@')[0]
+          .toLowerCase()
+          .replace(/[^a-z0-9_]/g, '_');
         setUsername(prefix.slice(0, 20));
       }
-      if (!onboardingAvatar && firebaseUser.photoURL) {
-        setOnboardingAvatar(firebaseUser.photoURL);
-      }
+    }
+    if (!onboardingAvatar && firebaseUser.photoURL) {
+      setOnboardingAvatar(firebaseUser.photoURL);
     }
   }, [firebaseUser, displayName, username, onboardingAvatar]);
 
@@ -119,21 +142,19 @@ export function AuthGate({
       await signInWithEmailAndPassword(auth, email.trim(), password);
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/operation-not-allowed') {
-        setError(
-          'Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method). You can enable it there or use Google Sign-In below.',
-        );
-      } else if (code === 'auth/user-not-found') {
-        setError('No account exists for this email yet.');
-        setSuggestSignup(true);
-      } else if (
+      if (
+        code === 'auth/user-not-found' ||
         code === 'auth/invalid-credential' ||
-        code === 'auth/wrong-password'
+        code === 'auth/invalid-login-credentials'
       ) {
-        setError('Invalid email or password. If you do not have an account yet, try Sign Up.');
+        setError('Incorrect email or password, or no account exists yet.');
         setSuggestSignup(true);
+      } else if (code === 'auth/wrong-password') {
+        setError('Incorrect password. Try again or use Reset to recover access.');
+      } else if (code === 'auth/too-many-requests') {
+        setError('Too many attempts. Please wait a moment and try again.');
       } else {
-        setError(err instanceof Error ? err.message : 'Unable to log in.');
+        setError(err instanceof Error ? err.message : 'Unable to sign in.');
       }
     } finally {
       setBusy(false);
@@ -149,8 +170,63 @@ export function AuthGate({
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
-      if (code !== 'auth/popup-closed-by-user') {
+      if (code === 'auth/popup-closed-by-user') {
+        setError('Google sign-in was cancelled.');
+      } else if (code === 'auth/popup-blocked') {
+        setError('Pop-up was blocked by your browser. Please allow pop-ups and try again.');
+      } else {
         setError(err instanceof Error ? err.message : 'Google sign-in failed.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSignUpEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    setSuggestSignup(false);
+
+    const cleanUsername = normalizeUsername(username);
+    if (cleanUsername.length < 3 || cleanUsername.length > 24) {
+      setError('Username must be 3–24 characters using letters, numbers, or underscores.');
+      return;
+    }
+    if (displayName.trim().length < 2) {
+      setError('Please enter your display name.');
+      return;
+    }
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      try {
+        sessionStorage.setItem(
+          `${DRAFT_KEY_PREFIX}${cred.user.uid}`,
+          JSON.stringify({
+            username: cleanUsername,
+            displayName: displayName.trim().slice(0, 64),
+          }),
+        );
+      } catch {
+        // ignore storage errors
+      }
+      await sendEmailVerification(cred.user);
+      setNotice('Verification link sent! Open your inbox to verify your email and enter MA².');
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/email-already-in-use') {
+        setError('An account with this email already exists. Switch to Sign In.');
+        setTab('signin');
+      } else if (code === 'auth/weak-password') {
+        setError('Please choose a stronger password (at least 6 characters).');
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to create account.');
       }
     } finally {
       setBusy(false);
@@ -161,291 +237,12 @@ export function AuthGate({
     e.preventDefault();
     setError('');
     setNotice('');
-    setSuggestSignup(false);
-    if (!email.trim()) {
-      setError('Enter your registered email address.');
-      return;
-    }
     setBusy(true);
     try {
       await sendPasswordResetEmail(auth, email.trim());
-      setNotice('Password reset instructions sent. Check your inbox and spam folder.');
-    } catch (err: unknown) {
+      setNotice('Password reset link sent. Check your inbox and spam folder.');
+    } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send reset email.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const completeInviteRegistration = async (
-    user: User,
-    codeRaw: string,
-    unameRaw: string,
-    dNameRaw: string,
-    bioRaw: string,
-  ) => {
-    const cleanCode = codeRaw.trim().toUpperCase();
-    const cleanUsername = normalizeUsername(unameRaw);
-    const cleanDisplay = dNameRaw.trim();
-
-    if (cleanUsername.length < 3 || cleanUsername.length > 32) {
-      throw new Error('Username must be 3–32 characters (letters, numbers, underscores).');
-    }
-    if (!cleanDisplay) {
-      throw new Error('Display name is required.');
-    }
-
-    const founderMode = isBootstrappedAdminEmail(user.email);
-
-    if (!founderMode && !cleanCode) {
-      throw new Error('A valid invitation code from the administrator is required.');
-    }
-
-    let usernameSnap;
-    try {
-      usernameSnap = await getDoc(doc(db, 'usernames', cleanUsername));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, `usernames/${cleanUsername}`);
-    }
-    if (usernameSnap.exists() && usernameSnap.data()?.uid !== user.uid) {
-      throw new Error(`Username @${cleanUsername} is already taken.`);
-    }
-
-    let inviteData: Invitation | null = null;
-    if (!founderMode) {
-      if (cleanCode.length < 3 || cleanCode.length > 40 || !/^[A-Z0-9_-]+$/.test(cleanCode)) {
-        throw new Error(
-          'Please enter a valid invitation or room code (letters, numbers, and dashes only, without spaces).',
-        );
-      }
-      let inviteSnap;
-      try {
-        inviteSnap = await getDoc(doc(db, 'invitations', cleanCode));
-      } catch {
-        throw new Error('Could not verify invitation code. Confirm the exact code with the administrator.');
-      }
-      if (!inviteSnap || !inviteSnap.exists()) {
-        throw new Error('Invitation code not found. Confirm the exact code with the administrator.');
-      }
-      inviteData = inviteSnap.data() as Invitation;
-      if (inviteData.revoked) {
-        throw new Error('This invitation code has been revoked by the administrator.');
-      }
-      const expMs = toMillis(inviteData.expiresAt);
-      if (expMs > 0 && expMs <= Date.now()) {
-        throw new Error('This invitation code has expired. Request a new invite from the administrator.');
-      }
-      if (inviteData.usesCount >= inviteData.maxUses) {
-        throw new Error('This invitation code has reached its maximum number of uses.');
-      }
-      if (
-        inviteData.intendedEmail &&
-        inviteData.intendedEmail.toLowerCase() !== (user.email || '').toLowerCase()
-      ) {
-        throw new Error(`This invitation is reserved for ${inviteData.intendedEmail}.`);
-      }
-    }
-
-    const batch = writeBatch(db);
-    const now = serverTimestamp();
-    const assignedInvite = founderMode ? 'FOUNDER' : cleanCode;
-
-    if (!usernameSnap.exists()) {
-      batch.set(doc(db, 'usernames', cleanUsername), {
-        uid: user.uid,
-        username: cleanUsername,
-        createdAt: now,
-      });
-    }
-
-    if (founderMode) {
-      batch.set(doc(db, 'admins', user.uid), {
-        uid: user.uid,
-        grantedBy: user.uid,
-        createdAt: now,
-      });
-
-      const settingsRef = doc(db, 'settings', 'platform');
-      const settingsSnap = await getDoc(settingsRef);
-      if (!settingsSnap.exists()) {
-        batch.set(settingsRef, {
-          circleName: 'MA²',
-          tagline: 'Only Us. Our Own World.',
-          allowMemberPosts: true,
-          allowMemberEvents: true,
-          requireStrictInviteEmailMatch: false,
-          maintenanceMode: false,
-          allowStoryUploads: true,
-          allowRoomsCreation: true,
-          disabledModules: [],
-          updatedBy: user.uid,
-          updatedAt: now,
-        });
-      }
-    } else if (inviteData) {
-      batch.update(doc(db, 'invitations', cleanCode), {
-        usesCount: inviteData.usesCount + 1,
-        updatedAt: now,
-      });
-    }
-
-    batch.set(doc(db, 'profiles', user.uid), {
-      uid: user.uid,
-      username: cleanUsername,
-      displayName: cleanDisplay.slice(0, 64),
-      bio: bioRaw.trim().slice(0, 300),
-      avatarUrl: onboardingAvatar || user.photoURL || '',
-      role: founderMode ? 'admin' : 'member',
-      status: founderMode ? 'approved' : 'pending',
-      inviteCode: assignedInvite,
-      profileVisibility: 'circle',
-      isOnline: true,
-      lastActiveAt: now,
-      notifyMessages: true,
-      notifyAnnouncements: true,
-      notifyEvents: true,
-      notifyComments: true,
-      universeTheme: 'nebula',
-      unlockedFrames: ['classic'],
-      activeFrame: 'classic',
-      joinedAt: now,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    batch.set(doc(db, 'profiles', user.uid, 'private', 'account'), {
-      uid: user.uid,
-      email: (user.email || '').toLowerCase(),
-      invitedBy: inviteData?.createdBy || user.uid,
-      createdAt: now,
-    });
-
-    batch.set(doc(db, 'memberships', user.uid), {
-      uid: user.uid,
-      username: cleanUsername,
-      displayName: cleanDisplay.slice(0, 64),
-      status: founderMode ? 'approved' : 'pending',
-      role: founderMode ? 'admin' : 'member',
-      inviteCode: assignedInvite,
-      reviewedBy: founderMode ? user.uid : '',
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    try {
-      await batch.commit();
-      onProfileCreated();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `profiles/${user.uid}`);
-    }
-  };
-
-  const handleRegisterWithEmail = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setNotice('');
-    setSuggestSignup(false);
-
-    const cleanEmail = email.trim();
-    const isFounderEmail = isBootstrappedAdminEmail(cleanEmail);
-    const cleanCode = inviteCode.trim().toUpperCase();
-    const cleanUsername = normalizeUsername(username);
-
-    if (!isFounderEmail && !cleanCode) {
-      setError('An invitation code is required to sign up for MA².');
-      return;
-    }
-    if (cleanUsername.length < 3) {
-      setError('Username must be at least 3 characters (letters, numbers, underscores).');
-      return;
-    }
-    if (!displayName.trim()) {
-      setError('Please enter your display name.');
-      return;
-    }
-    if (password.length < 8) {
-      setError('Password must be at least 8 characters.');
-      return;
-    }
-
-    setBusy(true);
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-      await sendEmailVerification(cred.user);
-      setNotice('Account created! Please verify your email address using the link we just sent.');
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/email-already-in-use') {
-        // Account already exists: attempt direct login with supplied credentials, or route to Login tab
-        try {
-          await signInWithEmailAndPassword(auth, cleanEmail, password);
-          setNotice('Your account already existed — logged you in!');
-        } catch {
-          setTab('signin');
-          setPassword('');
-          setNotice(
-            `An account for ${cleanEmail} already exists. Please log in below with your password or Google.`,
-          );
-        }
-      } else if (code === 'auth/operation-not-allowed') {
-        setError(
-          'Email/Password signup is not yet enabled in Firebase Console (Authentication → Sign-in method). Please enable it or use Google below.',
-        );
-      } else {
-        setError(err instanceof Error ? err.message : 'Sign up failed.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleOnboardingAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !firebaseUser) return;
-    setUploadingAvatar(true);
-    setError('');
-    try {
-      const uploaded = await uploadPrivateMedia(file, 'avatars', firebaseUser.uid);
-      if (uploaded.mediaType !== 'image') throw new Error('Profile picture must be an image.');
-      setOnboardingAvatar(uploaded.url);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not process profile picture.');
-    } finally {
-      setUploadingAvatar(false);
-    }
-  };
-
-  const handleCompleteOnboarding = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!firebaseUser) return;
-    setError('');
-    setNotice('');
-    setBusy(true);
-    try {
-      await completeInviteRegistration(firebaseUser, inviteCode, username, displayName, bio);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to submit registration.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRefreshVerification = async () => {
-    if (!firebaseUser) return;
-    setBusy(true);
-    setError('');
-    try {
-      await reload(firebaseUser);
-      if (auth.currentUser?.emailVerified) {
-        setNotice('Email verified. Complete your invitation registration below.');
-      } else {
-        setError(
-          'Email is not verified yet. Open the verification link in your inbox, then tap refresh.',
-        );
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not refresh verification state.');
     } finally {
       setBusy(false);
     }
@@ -455,41 +252,212 @@ export function AuthGate({
     if (!firebaseUser) return;
     setBusy(true);
     setError('');
+    setNotice('');
     try {
       await sendEmailVerification(firebaseUser);
-      setNotice('Verification link resent to your email.');
+      setNotice('Verification link resent. Please check your inbox.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to resend verification email.');
+      setError(err instanceof Error ? err.message : 'Could not resend verification email.');
     } finally {
       setBusy(false);
     }
   };
 
+  const handleCheckVerified = async () => {
+    if (!firebaseUser) return;
+    setBusy(true);
+    setError('');
+    try {
+      await reload(firebaseUser);
+      if (auth.currentUser?.emailVerified) {
+        window.location.reload();
+      } else {
+        setError('Email is not verified yet. Click the link in your inbox, then tap again.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to refresh verification status.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !firebaseUser) return;
+    setUploadingAvatar(true);
+    setError('');
+    try {
+      const uploaded = await uploadPrivateMedia(file, 'avatars', firebaseUser.uid);
+      if (uploaded.mediaType !== 'image') {
+        throw new Error('Please choose an image file.');
+      }
+      setOnboardingAvatar(uploaded.url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not upload photo.');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handleCompleteProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !firebaseUser.emailVerified) return;
+
+    const cleanUsername = normalizeUsername(username);
+    const cleanName = displayName.trim().slice(0, 64);
+
+    if (cleanUsername.length < 3 || cleanUsername.length > 24) {
+      setError('Username must be 3–24 characters using letters, numbers, or underscores.');
+      return;
+    }
+    if (cleanName.length < 2) {
+      setError('Display name must be at least 2 characters.');
+      return;
+    }
+
+    setBusy(true);
+    setError('');
+
+    try {
+      const usernameRef = doc(db, 'usernames', cleanUsername);
+      const existingUsername = await getDoc(usernameRef);
+      if (existingUsername.exists()) {
+        const owner = (existingUsername.data() as { uid?: string }).uid;
+        if (owner && owner !== firebaseUser.uid) {
+          setError(`@${cleanUsername} is already taken. Try adding a number or underscore.`);
+          setBusy(false);
+          return;
+        }
+      }
+
+      const commitBatch = async (memberStatus: 'approved' | 'pending') => {
+        const now = serverTimestamp();
+        const role = isFounder ? 'admin' : 'member';
+        const status = isFounder ? 'approved' : memberStatus;
+        const code = isFounder ? 'FOUNDER' : 'PUBLIC';
+
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'profiles', firebaseUser.uid), {
+          uid: firebaseUser.uid,
+          username: cleanUsername,
+          displayName: cleanName,
+          bio: bio.trim().slice(0, 300),
+          avatarUrl: onboardingAvatar || firebaseUser.photoURL || '',
+          coverUrl: '',
+          role,
+          status,
+          inviteCode: code,
+          isOnline: true,
+          lastActiveAt: now,
+          joinedAt: now,
+          profileVisibility: 'circle',
+          notifyMessages: true,
+          notifyAnnouncements: true,
+          notifyEvents: true,
+          notifyComments: true,
+          customBadge: '',
+          blockedUids: [],
+          themePreference: theme,
+          accentColor: 'sapphire',
+          wallpaperPreset: 'nebula',
+          animationIntensity: 'full',
+          customCursor: true,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        batch.set(doc(db, 'memberships', firebaseUser.uid), {
+          uid: firebaseUser.uid,
+          username: cleanUsername,
+          displayName: cleanName,
+          status,
+          role,
+          inviteCode: code,
+          reviewedBy: isFounder ? firebaseUser.uid : '',
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        batch.set(usernameRef, {
+          uid: firebaseUser.uid,
+          username: cleanUsername,
+          createdAt: now,
+        });
+
+        if (isFounder) {
+          batch.set(doc(db, 'admins', firebaseUser.uid), {
+            uid: firebaseUser.uid,
+            grantedBy: firebaseUser.uid,
+            createdAt: now,
+          });
+        }
+
+        await batch.commit();
+      };
+
+      try {
+        await commitBatch('approved');
+      } catch (firstErr) {
+        if (!isFounder && isPermissionDenied(firstErr)) {
+          // Seamless compatibility fallback if deployed Firestore rules still expect initial status 'pending'
+          await commitBatch('pending');
+        } else {
+          throw firstErr;
+        }
+      }
+
+      try {
+        sessionStorage.removeItem(`${DRAFT_KEY_PREFIX}${firebaseUser.uid}`);
+      } catch {
+        // ignore
+      }
+
+      onProfileCreated();
+    } catch (err) {
+      if (isPermissionDenied(err)) {
+        handleFirestoreError(err, OperationType.WRITE, `profiles/${firebaseUser.uid}`);
+      } else {
+        setError(err instanceof Error ? err.message : 'Could not create your profile.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (authLoading || profileLoading) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center p-6 gap-4">
+        <BrandMark size="md" animated3d />
+        <p className="text-xs font-medium tracking-wide text-slate-500 dark:text-slate-400">
+          Opening MA²...
+        </p>
+      </div>
+    );
+  }
+
+  // Maintenance mode gate
   if (maintenanceBlocked) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 relative z-10">
-        <div className="ma2-glass rounded-3xl p-8 max-w-md w-full text-center space-y-5">
-          <div className="flex justify-center">
-            <BrandMark size="md" animated3d />
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-white/10 bg-white/90 dark:bg-[#0D1322]/90 backdrop-blur-xl p-8 text-center space-y-5 shadow-2xl">
+          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto text-amber-600 dark:text-amber-400">
+            <Wrench className="w-6 h-6" />
           </div>
-          <div className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-wider px-3 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300">
-            <Wrench className="w-3.5 h-3.5" />
-            <span>Maintenance Mode Active</span>
-          </div>
-          <div className="space-y-2">
-            <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-              MA² is Under Scheduled Care
+          <div className="space-y-1.5">
+            <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+              Scheduled Maintenance
             </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              {settings?.circleName || 'MA²'} is temporarily paused by the administrator for maintenance. Your records and messages remain completely safe.
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              MA² is undergoing a brief update and will be back shortly.
             </p>
           </div>
           <button
             type="button"
-            onClick={() => signOut(auth)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200"
+            onClick={() => void signOut(auth)}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-4 h-4" />
             Sign Out
           </button>
         </div>
@@ -497,40 +465,38 @@ export function AuthGate({
     );
   }
 
-  if (authLoading || (firebaseUser && profileLoading)) {
-    return (
-      <div className="min-h-screen flex items-center justify-center p-6 relative z-10">
-        <div className="ma2-glass rounded-3xl p-8 flex flex-col items-center gap-4 max-w-sm w-full text-center">
-          <BrandMark size="md" animated3d />
-          <div className="space-y-1">
-            <p className="font-display text-lg font-semibold text-slate-900 dark:text-white">MA²</p>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              Verifying private circle credentials...
-            </p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Case 1: Signed in, email not verified yet
+  // Case 1: Signed in via Email/Password, awaiting email verification
   if (firebaseUser && !firebaseUser.emailVerified) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 relative z-10">
-        <div className="ma2-glass rounded-3xl p-7 max-w-md w-full space-y-5">
-          <div className="flex items-center gap-4">
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0D1322]/95 backdrop-blur-xl p-7 sm:p-8 space-y-6 shadow-2xl">
+          <div className="flex items-center justify-between">
             <BrandMark size="sm" animated3d />
-            <div>
-              <h1 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
-                Verify Your Email
-              </h1>
-              <p className="text-xs text-slate-600 dark:text-slate-400">{firebaseUser.email}</p>
-            </div>
+            <button
+              type="button"
+              onClick={() => void signOut(auth)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign out
+            </button>
           </div>
 
-          <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-            MA² requires a verified email before checking your invitation and submitting your profile for administrator approval.
-          </p>
+          <div className="space-y-2">
+            <div className="w-11 h-11 rounded-2xl bg-blue-600/10 border border-blue-500/25 flex items-center justify-center text-blue-600 dark:text-blue-400">
+              <Mail className="w-5 h-5" />
+            </div>
+            <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              Verify your email
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              We sent a quick verification link to{' '}
+              <span className="font-medium text-slate-900 dark:text-white">
+                {firebaseUser.email}
+              </span>
+              . Confirm it to unlock your account right away.
+            </p>
+          </div>
 
           {error && (
             <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2">
@@ -539,148 +505,124 @@ export function AuthGate({
             </div>
           )}
           {notice && (
-            <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 p-3 text-xs text-blue-700 dark:text-blue-200 flex items-start gap-2">
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-200 flex items-start gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{notice}</span>
             </div>
           )}
 
-          <div className="flex flex-col sm:flex-row gap-3">
+          <div className="space-y-2.5">
             <button
               type="button"
-              onClick={handleRefreshVerification}
               disabled={busy}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition-colors"
+              onClick={() => void handleCheckVerified()}
+              className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
             >
-              <RefreshCw className="w-4 h-4" />
-              I&apos;ve Verified
+              <RefreshCw className={`w-4 h-4 ${busy ? 'animate-spin' : ''}`} />
+              I&apos;ve Verified — Continue
             </button>
             <button
               type="button"
-              onClick={handleResendVerification}
               disabled={busy}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white/50 dark:bg-white/5 hover:bg-white/80 dark:hover:bg-white/10 text-slate-800 dark:text-slate-200 text-sm font-medium transition-colors"
+              onClick={() => void handleResendVerification()}
+              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 bg-transparent hover:bg-slate-100 dark:hover:bg-white/5 text-slate-700 dark:text-slate-200 text-sm font-medium transition-colors"
             >
-              <Mail className="w-4 h-4" />
-              Resend Link
+              Resend Verification Email
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => signOut(auth)}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign out
-          </button>
         </div>
       </div>
     );
   }
 
-  // Case 2: Signed in + verified, no profile yet
+  // Case 2: Verified user with no profile yet — instant 1-step public profile setup
   if (firebaseUser && firebaseUser.emailVerified && !profile) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 relative z-10">
-        <div className="ma2-glass rounded-3xl p-7 max-w-lg w-full space-y-6">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3.5">
-              <BrandMark size="sm" animated3d />
-              <div>
-                <h1 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
-                  {isFounder ? 'Initialize Administrator Profile' : 'Complete Your Profile'}
-                </h1>
-                <p className="text-xs text-slate-600 dark:text-slate-400">{firebaseUser.email}</p>
-              </div>
-            </div>
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0D1322]/95 backdrop-blur-xl p-7 sm:p-8 space-y-6 shadow-2xl">
+          <div className="flex items-center justify-between">
+            <BrandMark size="sm" animated3d />
             <button
               type="button"
-              onClick={() => signOut(auth)}
-              className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-white/10"
+              onClick={() => void signOut(auth)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
             >
-              Sign out
+              <LogOut className="w-3.5 h-3.5" />
+              Switch account
             </button>
           </div>
 
-          <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-            {isFounder
-              ? 'Your account is recognized as the founding MA² administrator. Set your handle and profile photo to open the private circle.'
-              : 'Enter the invitation code provided by the administrator and set up your MA² profile to join the approval queue.'}
-          </p>
+          <div className="space-y-1">
+            <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              Set up your profile
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Pick a handle and name so friends can find and message you immediately.
+            </p>
+          </div>
 
-          {error && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleCompleteOnboarding} className="space-y-4">
+          <form onSubmit={handleCompleteProfile} className="space-y-4">
             <div className="flex items-center gap-4">
-              <MemberAvatar
-                src={onboardingAvatar}
-                name={displayName || firebaseUser.email || 'M'}
-                size="lg"
-              />
-              <div>
-                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
-                  <Camera className="w-3.5 h-3.5 text-blue-500" />
-                  {uploadingAvatar ? 'Uploading photo...' : 'Upload Profile Picture'}
+              <div className="relative shrink-0">
+                <MemberAvatar
+                  src={onboardingAvatar}
+                  name={displayName || firebaseUser.email || 'MA2'}
+                  size="lg"
+                />
+                <label
+                  title="Upload profile picture"
+                  className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center cursor-pointer border-2 border-white dark:border-[#0D1322] shadow"
+                >
+                  <Camera className="w-3.5 h-3.5" />
                   <input
                     type="file"
                     accept="image/*"
-                    onChange={handleOnboardingAvatar}
+                    onChange={handleAvatarUpload}
                     className="hidden"
                   />
                 </label>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Optional · JPG, PNG, or WebP
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 space-y-0.5">
+                <p className="font-medium text-slate-900 dark:text-white">
+                  {uploadingAvatar ? 'Uploading photo...' : 'Profile photo (optional)'}
                 </p>
+                <p>You can update your photo or bio anytime in Profile.</p>
               </div>
             </div>
 
-            {!isFounder && (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Invitation Code
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={inviteCode}
-                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                  placeholder="MA2-XXXXXX"
-                  className="w-full px-3.5 py-2.5 rounded-xl ma2-input font-mono text-sm focus:outline-none focus:border-blue-500"
-                />
-              </div>
-            )}
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Display Name
+              </label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={64}
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Your name"
+                className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+              />
+            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Unique Username
-                </label>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Username
+              </label>
+              <div className="relative">
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-mono text-slate-400">
+                  @
+                </span>
                 <input
                   type="text"
                   required
+                  minLength={3}
+                  maxLength={24}
                   value={username}
                   onChange={(e) => setUsername(normalizeUsername(e.target.value))}
-                  placeholder="alex_m"
-                  className="w-full px-3.5 py-2.5 rounded-xl ma2-input font-mono text-sm focus:outline-none focus:border-blue-500"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Display Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="Alex Mercer"
-                  className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+                  placeholder="your_handle"
+                  className="w-full pl-8 pr-3.5 py-2.5 rounded-xl ma2-input text-sm font-mono focus:outline-none focus:border-blue-500"
                 />
               </div>
             </div>
@@ -689,27 +631,30 @@ export function AuthGate({
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 Short Bio (optional)
               </label>
-              <textarea
-                rows={2}
-                maxLength={300}
+              <input
+                type="text"
+                maxLength={140}
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
-                placeholder="A quick note for the circle..."
-                className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500 resize-none"
+                placeholder="Say hello..."
+                className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
               />
             </div>
+
+            {error && (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+            )}
 
             <button
               type="submit"
               disabled={busy || uploadingAvatar}
-              className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-medium text-sm transition-colors flex items-center justify-center gap-2"
+              className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-lg shadow-blue-600/20"
             >
-              <ShieldCheck className="w-4 h-4" />
-              {busy
-                ? 'Submitting...'
-                : isFounder
-                  ? 'Initialize MA² Circle'
-                  : 'Submit for Admin Approval'}
+              <span>{busy ? 'Creating Account...' : 'Enter MA²'}</span>
+              <ArrowRight className="w-4 h-4" />
             </button>
           </form>
         </div>
@@ -717,448 +662,345 @@ export function AuthGate({
     );
   }
 
-  // Case 3: Pending / Rejected / Suspended
-  if (firebaseUser && profile && profile.status !== 'approved') {
-    const isPending = profile.status === 'pending';
-    const isRejected = profile.status === 'rejected';
+  // Case 3: Suspended / rejected account
+  if (profile && (profile.status === 'suspended' || profile.status === 'rejected')) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 relative z-10">
-        <div className="ma2-glass rounded-3xl p-8 max-w-md w-full text-center space-y-5">
-          <div className="flex justify-center">
-            <BrandMark size="md" animated3d />
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl border border-rose-500/30 bg-white/95 dark:bg-[#0D1322]/95 backdrop-blur-xl p-8 text-center space-y-5 shadow-2xl">
+          <div className="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mx-auto text-rose-600 dark:text-rose-400">
+            <ShieldAlert className="w-6 h-6" />
           </div>
-
-          <div className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-wider px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/10 bg-white/50 dark:bg-white/5 text-slate-800 dark:text-slate-200">
-            {isPending ? (
-              <>
-                <Clock className="w-3.5 h-3.5 text-amber-500" />
-                <span>Status: Pending Approval</span>
-              </>
-            ) : isRejected ? (
-              <>
-                <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
-                <span>Status: Registration Declined</span>
-              </>
-            ) : (
-              <>
-                <Lock className="w-3.5 h-3.5 text-rose-500" />
-                <span>Status: Account Suspended</span>
-              </>
-            )}
-          </div>
-
-          <div className="space-y-2">
-            <h1 className="font-display text-2xl font-semibold text-slate-900 dark:text-white">
-              {isPending
-                ? 'Awaiting Circle Approval'
-                : isRejected
-                  ? 'Access Not Approved'
-                  : 'Membership Suspended'}
+          <div className="space-y-1.5">
+            <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+              Account Restricted
             </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              {isPending
-                ? `Welcome, ${profile.displayName} (@${profile.username}). Your invitation (${profile.inviteCode}) was verified. This screen unlocks automatically as soon as the administrator approves your membership.`
-                : isRejected
-                  ? 'Your registration request was declined by the administrator. Private circle resources remain locked.'
-                  : 'Your MA² access has been temporarily suspended by the administrator.'}
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              This account is currently {profile.status}. Sign in with another account if needed.
             </p>
           </div>
-
-          <div className="pt-2 border-t border-slate-200 dark:border-white/10 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span className="font-mono">@{profile.username}</span>
-            <button
-              type="button"
-              onClick={() => signOut(auth)}
-              className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => void signOut(auth)}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+            Sign Out
+          </button>
         </div>
       </div>
     );
   }
 
-  // Case 4: Signed out — Private Landing & Entry Portal
+  // Case 4: Public Landing & Direct Auth
   return (
-    <div className="min-h-screen flex flex-col justify-center px-4 py-8 sm:px-8 relative z-10">
-      <div className="max-w-5xl w-full mx-auto flex justify-end items-center gap-2 mb-4">
-        <PWAInstallButton compact />
-        <button
-          type="button"
-          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark', false)}
-          aria-label="Toggle Light/Dark theme"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl ma2-glass text-xs font-medium text-slate-700 dark:text-slate-200"
-        >
-          {theme === 'dark' ? (
-            <Sun className="w-3.5 h-3.5 text-amber-400" />
-          ) : (
-            <Moon className="w-3.5 h-3.5 text-blue-600" />
-          )}
-          <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
-        </button>
-      </div>
+    <div className="min-h-screen flex flex-col">
+      {/* Minimal Top Utility Bar */}
+      <header className="w-full max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between">
+        <div className="flex items-center gap-2.5">
+          <BrandMark size="xs" animated3d />
+          <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white">
+            MA²
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <PWAInstallButton compact />
+          <button
+            type="button"
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="w-10 h-10 rounded-xl border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-center text-slate-700 dark:text-slate-200 transition-colors"
+          >
+            {theme === 'dark' ? (
+              <Sun className="w-4 h-4 text-amber-400" />
+            ) : (
+              <Moon className="w-4 h-4 text-blue-600" />
+            )}
+          </button>
+        </div>
+      </header>
 
-      <div className="max-w-5xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-        <div className="lg:col-span-6 ma2-glass rounded-3xl p-8 flex flex-col justify-between">
-          <div className="space-y-6">
-            <div className="flex items-center gap-3 text-xs font-mono tracking-wider text-blue-600 dark:text-blue-300">
-              <Lock className="w-3.5 h-3.5" />
-              <span>PRIVATE · EXCLUSIVE · CONNECTED</span>
-            </div>
-
-            <div className="flex justify-center py-2">
-              <BrandMark size="hero" animated3d className="ma2-float" />
-            </div>
-
-            <div className="space-y-3 text-center lg:text-left">
-              <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight ma2-metallic-text balance-text">
-                MA² — Only Us. Our Own World.
+      {/* Main Split Content */}
+      <main className="flex-1 flex items-center justify-center px-5 sm:px-8 py-8">
+        <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+          {/* Editorial Left Column */}
+          <div className="lg:col-span-6 space-y-6 text-center lg:text-left">
+            <div className="space-y-3">
+              <p className="text-xs font-mono uppercase tracking-[0.2em] text-blue-600 dark:text-blue-400">
+                Open Messaging Platform
+              </p>
+              <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-white leading-[1.08]">
+                Direct chat, voice &amp; video — built for speed.
               </h1>
-              <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-                A next-generation, invitation-only digital universe exclusively for our circle. Virtual spaces, live voice &amp; video calls, collaborative workspaces, shared vibes, and private memories.
+              <p className="text-base text-slate-600 dark:text-slate-400 max-w-md mx-auto lg:mx-0 leading-relaxed">
+                Create your account in seconds with no invite code required. Message friends, share
+                status updates, and call in real time from any device.
               </p>
             </div>
-          </div>
 
-          <div className="mt-8 pt-5 border-t border-slate-200 dark:border-white/10 grid grid-cols-3 gap-4 text-center">
-            <div>
-              <p className="font-mono text-sm font-semibold text-slate-900 dark:text-white">Invite Only</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Verified Codes</p>
-            </div>
-            <div>
-              <p className="font-mono text-sm font-semibold text-slate-900 dark:text-white">Admin Gated</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Strict Approval</p>
-            </div>
-            <div>
-              <p className="font-mono text-sm font-semibold text-slate-900 dark:text-white">MA² V3</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Digital Universe</p>
-            </div>
-          </div>
-        </div>
-
-        <div className="lg:col-span-6 ma2-glass rounded-3xl p-7 sm:p-8 flex flex-col justify-center">
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-black/40 border border-slate-300/60 dark:border-white/10 mb-6">
-            <button
-              type="button"
-              onClick={() => {
-                setTab('signin');
-                setError('');
-                setNotice('');
-                setSuggestSignup(false);
-              }}
-              className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
-                tab === 'signin'
-                  ? 'bg-blue-600 text-white shadow'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              Login
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTab('register');
-                setError('');
-                setNotice('');
-                setSuggestSignup(false);
-              }}
-              className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
-                tab === 'register'
-                  ? 'bg-blue-600 text-white shadow'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              Sign Up
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTab('reset');
-                setError('');
-                setNotice('');
-                setSuggestSignup(false);
-              }}
-              className={`py-2 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                tab === 'reset'
-                  ? 'bg-blue-600 text-white shadow'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Reset
-            </button>
-          </div>
-
-          {error && (
-            <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-200 space-y-2">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{error}</span>
+            <div className="grid grid-cols-3 gap-4 pt-4 border-t border-slate-200 dark:border-white/10 max-w-md mx-auto lg:mx-0 text-left">
+              <div>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">Instant</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Direct public signup
+                </p>
               </div>
-              {suggestSignup && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTab('register');
-                    setError('');
-                    setSuggestSignup(false);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-600 text-white text-xs font-medium"
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  Go to Sign Up
-                </button>
+              <div>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">HD Calls</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Live WebRTC audio &amp; video
+                </p>
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">Mobile PWA</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Clean app feel anywhere
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Auth Card */}
+          <div className="lg:col-span-6 w-full max-w-md mx-auto">
+            <div className="rounded-3xl border border-slate-200/90 dark:border-white/10 bg-white/95 dark:bg-[#0D1322]/95 backdrop-blur-xl p-6 sm:p-8 shadow-2xl shadow-slate-900/10 dark:shadow-black/50 space-y-5">
+              {/* Primary 1-Tap Google Sign-In */}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleGoogleSignIn()}
+                className="w-full min-h-[48px] px-4 py-3 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/[0.06] hover:bg-slate-50 dark:hover:bg-white/10 text-slate-900 dark:text-white text-sm font-semibold flex items-center justify-center gap-3 transition-colors shadow-sm"
+              >
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                  />
+                </svg>
+                <span>Continue with Google</span>
+              </button>
+
+              <div className="flex items-center gap-3">
+                <div className="h-px flex-1 bg-slate-200 dark:bg-white/10" />
+                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                  or with email
+                </span>
+                <div className="h-px flex-1 bg-slate-200 dark:bg-white/10" />
+              </div>
+
+              {/* Clean Segmented Mode Switcher */}
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black/40 border border-slate-200/80 dark:border-white/10">
+                {(
+                  [
+                    { id: 'signin', label: 'Sign In' },
+                    { id: 'register', label: 'Create Account' },
+                    { id: 'reset', label: 'Reset' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setTab(item.id);
+                      setError('');
+                      setNotice('');
+                      setSuggestSignup(false);
+                    }}
+                    className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      tab === item.id
+                        ? 'bg-white dark:bg-blue-600 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              {error && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-200 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{error}</span>
+                  </div>
+                  {suggestSignup && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('register');
+                        setError('');
+                        setSuggestSignup(false);
+                      }}
+                      className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                      New here? Create an account now →
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {notice && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-200 flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{notice}</span>
+                </div>
+              )}
+
+              {tab === 'signin' && (
+                <form onSubmit={handleSignInEmail} className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Password
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-lg shadow-blue-600/20"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    <span>{busy ? 'Signing in...' : 'Sign In'}</span>
+                  </button>
+                </form>
+              )}
+
+              {tab === 'register' && (
+                <form onSubmit={handleSignUpEmail} className="space-y-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        Display Name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        maxLength={64}
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        placeholder="Alex Rivera"
+                        className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        Username
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={3}
+                        maxLength={24}
+                        value={username}
+                        onChange={(e) => setUsername(normalizeUsername(e.target.value))}
+                        placeholder="alex_r"
+                        className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm font-mono focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Password
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="At least 6 characters"
+                      className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-lg shadow-blue-600/20"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>{busy ? 'Creating Account...' : 'Create Free Account'}</span>
+                  </button>
+                </form>
+              )}
+
+              {tab === 'reset' && (
+                <form onSubmit={handlePasswordReset} className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Account Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>{busy ? 'Sending...' : 'Send Reset Link'}</span>
+                  </button>
+                </form>
               )}
             </div>
-          )}
-
-          {notice && (
-            <div className="mb-4 rounded-xl border border-blue-500/30 bg-blue-500/10 p-3 text-xs text-blue-700 dark:text-blue-200 flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{notice}</span>
-            </div>
-          )}
-
-          {tab === 'signin' && (
-            <div className="space-y-4">
-              <div>
-                <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
-                  Member Login
-                </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  Already have an account? Log in with your email or Google account.
-                </p>
-              </div>
-
-              <form onSubmit={handleSignInEmail} className="space-y-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    Email
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    Password
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition-colors"
-                >
-                  {busy ? 'Logging in...' : 'Login with Email'}
-                </button>
-              </form>
-
-              <div className="relative flex items-center py-1">
-                <div className="flex-grow border-t border-slate-200 dark:border-white/10" />
-                <span className="shrink mx-3 text-[11px] uppercase tracking-wider text-slate-500">
-                  or continue with
-                </span>
-                <div className="flex-grow border-t border-slate-200 dark:border-white/10" />
-              </div>
-
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={busy}
-                className="w-full py-2.5 px-4 rounded-xl border border-slate-300 dark:border-white/15 bg-white/70 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-slate-900 dark:text-slate-100 text-sm font-medium transition-colors flex items-center justify-center gap-2.5"
-              >
-                <ShieldCheck className="w-4 h-4 text-blue-500 dark:text-blue-400" />
-                Continue with Google
-              </button>
-
-              <p className="text-center text-xs text-slate-600 dark:text-slate-400 pt-1">
-                New to MA²?{' '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTab('register');
-                    setError('');
-                    setNotice('');
-                    setSuggestSignup(false);
-                  }}
-                  className="text-blue-600 dark:text-blue-400 font-semibold hover:underline"
-                >
-                  Sign Up with an Invite
-                </button>
-              </p>
-            </div>
-          )}
-
-          {tab === 'register' && (
-            <div className="space-y-4">
-              <div>
-                <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
-                  Create Account (Sign Up)
-                </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  Invitation required. If your account already exists, we&apos;ll log you straight in.
-                </p>
-              </div>
-
-              <form onSubmit={handleRegisterWithEmail} className="space-y-3">
-                {!isBootstrappedAdminEmail(email) && (
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Invitation Code
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={inviteCode}
-                      onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                      placeholder="MA2-XXXXXX"
-                      className="w-full px-3.5 py-2 rounded-xl ma2-input font-mono text-sm focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                )}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Username
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={username}
-                      onChange={(e) => setUsername(normalizeUsername(e.target.value))}
-                      placeholder="unique_handle"
-                      className="w-full px-3.5 py-2 rounded-xl ma2-input font-mono text-sm focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Display Name
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="Your Name"
-                      className="w-full px-3.5 py-2 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Email
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full px-3.5 py-2 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Password
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 8 characters"
-                    className="w-full px-3.5 py-2 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition-colors flex items-center justify-center gap-2"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  {busy ? 'Creating Account...' : 'Sign Up & Join Circle'}
-                </button>
-              </form>
-
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={busy}
-                className="w-full py-2.5 px-4 rounded-xl border border-slate-300 dark:border-white/15 bg-white/70 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-slate-900 dark:text-slate-100 text-sm font-medium transition-colors flex items-center justify-center gap-2"
-              >
-                <ShieldCheck className="w-4 h-4 text-violet-500 dark:text-violet-400" />
-                Sign Up with Google
-              </button>
-
-              <p className="text-center text-xs text-slate-600 dark:text-slate-400 pt-1">
-                Already have an account?{' '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTab('signin');
-                    setError('');
-                    setNotice('');
-                  }}
-                  className="text-blue-600 dark:text-blue-400 font-semibold hover:underline"
-                >
-                  Login instead
-                </button>
-              </p>
-            </div>
-          )}
-
-          {tab === 'reset' && (
-            <form onSubmit={handlePasswordReset} className="space-y-4">
-              <div>
-                <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
-                  Reset Password
-                </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  Enter your account email to receive a secure password reset link.
-                </p>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Email
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition-colors flex items-center justify-center gap-2"
-              >
-                <KeyRound className="w-4 h-4" />
-                {busy ? 'Sending...' : 'Send Reset Link'}
-              </button>
-            </form>
-          )}
+          </div>
         </div>
-      </div>
+      </main>
     </div>
   );
 }

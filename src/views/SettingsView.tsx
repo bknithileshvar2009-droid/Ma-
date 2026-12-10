@@ -82,7 +82,7 @@ export function SettingsView({ profile }: SettingsViewProps) {
   >([]);
   const [remTitle, setRemTitle] = useState('');
   const [remBody, setRemBody] = useState('');
-  const [remTab, setRemTab] = useState<NavSection>('universe');
+  const [remTab, setRemTab] = useState<NavSection>('messages');
   const [remMinutes, setRemMinutes] = useState<number>(15);
   const [savingRem, setSavingRem] = useState(false);
 
@@ -700,12 +700,10 @@ export function SettingsView({ profile }: SettingsViewProps) {
             aria-label="Reminder target screen"
             className="px-3.5 py-2.5 rounded-xl ma2-input text-xs"
           >
-            <option value="universe">Open MA² Universe</option>
-            <option value="messages">Open Chat 2.0</option>
-            <option value="connect">Open MA² Connect</option>
-            <option value="events">Open Events &amp; Polls</option>
-            <option value="announcements">Open Announcements</option>
-            <option value="study">Open Study Zone</option>
+            <option value="messages">Open Chats</option>
+            <option value="connect">Open Calls</option>
+            <option value="stories">Open Status</option>
+            <option value="friends">Open People</option>
           </select>
           <div className="flex gap-2">
             <select

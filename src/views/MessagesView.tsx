@@ -999,7 +999,7 @@ export function MessagesView({
               <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
                 MA² Chats
               </h2>
-              <p className="text-[10px] font-mono text-emerald-500">Encrypted Circle</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Direct &amp; group messaging</p>
             </div>
           </div>
           <button
@@ -1073,7 +1073,7 @@ export function MessagesView({
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {chatTab === 'archived'
                   ? 'No archived conversations.'
-                  : 'Start a direct message or group circle with approved friends.'}
+                  : 'Start a direct message or group chat with anyone on MA².'}
               </p>
             </div>
           ) : (
@@ -1927,7 +1927,7 @@ export function MessagesView({
             )}
 
             <div className="space-y-1.5 max-h-60 overflow-y-auto">
-              <p className="text-xs text-slate-500 dark:text-slate-400">Select approved friend(s):</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Select people to chat with:</p>
               {friends
                 .filter((f) => f.uid !== currentUser.uid)
                 .map((f) => {
