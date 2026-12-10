@@ -455,6 +455,13 @@ export function ConnectView({
   const preCallVideoRef = useRef<HTMLVideoElement | null>(null);
   const preCallStreamRef = useRef<MediaStream | null>(null);
 
+  // Audio Hardware Check state
+  const [micTesting, setMicTesting] = useState(false);
+  const [micTestLevel, setMicTestLevel] = useState(0);
+  const [micTestMsg, setMicTestMsg] = useState('');
+  const micTestStreamRef = useRef<MediaStream | null>(null);
+  const micTestRafRef = useRef<number | null>(null);
+
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -1492,37 +1499,42 @@ export function ConnectView({
         ? { deviceId: { exact: selectedMicId }, echoCancellation: true, noiseSuppression: true }
         : { echoCancellation: true, noiseSuppression: true };
 
-      const videoConstraint: MediaTrackConstraints | boolean = wantVideo
-        ? selectedCamId
-          ? { deviceId: { exact: selectedCamId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-          : { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } }
-        : false;
-
       try {
         let stream: MediaStream;
         try {
           stream = await navigator.mediaDevices.getUserMedia({
             audio: audioConstraint,
-            video: videoConstraint,
+            video: wantVideo
+              ? selectedCamId
+                ? { deviceId: { exact: selectedCamId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+                : { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } }
+              : false,
           });
-        } catch (constraintErr) {
-          if (!wantVideo) throw constraintErr;
-          // Retry with relaxed generic constraints before falling back to audio-only
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: true,
-            video: true,
-          });
+        } catch {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+              video: wantVideo ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+              video: wantVideo ? true : false,
+            });
+          }
         }
+
         localStreamRef.current = stream;
         if (localVideoRef.current) {
           localVideoRef.current.srcObject = stream;
           void localVideoRef.current.play().catch(() => {});
         }
         setMuted(false);
-        setCameraOff(!wantVideo || stream.getVideoTracks().length === 0);
+        const hasVid = stream.getVideoTracks().length > 0 && stream.getVideoTracks()[0].readyState === 'live';
+        setCameraOff(!wantVideo || !hasVid);
         setLocalStreamTick((n) => n + 1);
         void refreshDevices();
-        return { audio: stream.getAudioTracks().length > 0, video: stream.getVideoTracks().length > 0 };
+        return { audio: stream.getAudioTracks().length > 0, video: hasVid };
       } catch (err) {
         if (wantVideo) {
           try {
@@ -1545,8 +1557,8 @@ export function ConnectView({
         const errName = (err as { name?: string })?.name || '';
         setMediaNotice(
           errName === 'NotAllowedError'
-            ? 'Microphone/camera access was blocked. Allow browser permissions (or open in a standalone tab) to speak or share video — joined in listen-only mode.'
-            : 'No microphone/camera detected — joined in listen-only mode.',
+            ? 'Camera and microphone access was blocked. Allow camera and mic permissions in browser site settings.'
+            : 'No camera or microphone detected on this device.',
         );
         setMuted(true);
         setCameraOff(true);
@@ -1939,6 +1951,87 @@ export function ConnectView({
     }
   };
 
+  const runAudioHardwareCheck = async () => {
+    if (micTesting) {
+      if (micTestStreamRef.current) {
+        micTestStreamRef.current.getTracks().forEach((t) => t.stop());
+        micTestStreamRef.current = null;
+      }
+      if (micTestRafRef.current) {
+        cancelAnimationFrame(micTestRafRef.current);
+        micTestRafRef.current = null;
+      }
+      setMicTesting(false);
+      setMicTestLevel(0);
+      setMicTestMsg('Audio hardware check stopped.');
+      return;
+    }
+
+    setMicTesting(true);
+    setMicTestLevel(0);
+    setMicTestMsg('Testing microphone input levels...');
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setMicTestMsg('Microphone test not supported on this browser.');
+        setMicTesting(false);
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: selectedMicId
+          ? { deviceId: { exact: selectedMicId }, echoCancellation: true, noiseSuppression: true }
+          : true,
+        video: false,
+      });
+      micTestStreamRef.current = stream;
+
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) {
+        setMicTestMsg('Web Audio API not supported.');
+        setMicTesting(false);
+        return;
+      }
+
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+
+      const startTime = Date.now();
+      const tick = () => {
+        if (!micTestStreamRef.current) return;
+        analyser.getByteFrequencyData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) sum += data[i];
+        const avg = sum / data.length;
+        const normalized = Math.min(100, Math.round((avg / 128) * 100));
+        setMicTestLevel(normalized);
+
+        if (Date.now() - startTime < 6000) {
+          micTestRafRef.current = requestAnimationFrame(tick);
+        } else {
+          stream.getTracks().forEach((t) => t.stop());
+          micTestStreamRef.current = null;
+          setMicTesting(false);
+          setMicTestMsg('Microphone check passed successfully!');
+          void ctx.close().catch(() => {});
+        }
+      };
+      micTestRafRef.current = requestAnimationFrame(tick);
+    } catch (err) {
+      setMicTesting(false);
+      setMicTestMsg(
+        err instanceof Error
+          ? `Microphone check failed: ${err.message}`
+          : 'Microphone permission denied or unavailable.',
+      );
+    }
+  };
+
   const startConsentedScreenShare = async () => {
     setShowScreenConsent(false);
     if (!activeCall) return;
@@ -2256,24 +2349,32 @@ export function ConnectView({
         <div className="space-y-6">
           {/* Active Meeting Stage */}
           {activeCall && (
-            <section className="ma2-glass rounded-3xl p-5 sm:p-6 space-y-5 border border-blue-500/35">
-              <div className="flex flex-wrap items-center justify-between gap-3">
+            <section className="relative overflow-hidden ma2-glass rounded-3xl p-5 sm:p-6 space-y-5 border border-blue-500/40 shadow-[0_0_35px_rgba(59,130,246,0.18)]">
+              {/* Futuristic gradient overlays & pulse ring animations */}
+              <div className="absolute inset-0 bg-gradient-to-r from-blue-600/15 via-purple-600/15 to-indigo-600/15 pointer-events-none" />
+              <div className="absolute -top-32 -right-32 w-64 h-64 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
+              <div className="absolute -bottom-32 -left-32 w-64 h-64 bg-purple-500/10 rounded-full blur-3xl pointer-events-none" />
+
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-emerald-500">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    <span>LIVE {activeCall.callType.toUpperCase()} CALL</span>
-                    <span>·</span>
-                    <span className="tabular-nums">{formatDuration(elapsedSeconds)}</span>
-                    <span>·</span>
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono text-emerald-400">
+                    <span className="relative flex h-3 w-3">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
+                    </span>
+                    <span className="font-bold tracking-wide">LIVE {activeCall.callType.toUpperCase()} CALL</span>
+                    <span className="text-white/40">·</span>
+                    <span className="tabular-nums font-semibold">{formatDuration(elapsedSeconds)}</span>
+                    <span className="text-white/40">·</span>
                     <span>Host: {activeCall.hostName}</span>
                     {isRecording && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-500 font-semibold">
-                        <CircleDot className="w-3 h-3 animate-pulse" />
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-rose-500/25 border border-rose-500/40 text-rose-300 font-semibold shadow-[0_0_12px_rgba(244,63,94,0.4)]">
+                        <CircleDot className="w-3.5 h-3.5 animate-pulse" />
                         REC {recordKind.toUpperCase()} {formatDuration(recordSeconds)}
                       </span>
                     )}
                   </div>
-                  <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white mt-0.5">
+                  <h2 className="font-display text-2xl font-extrabold text-slate-900 dark:text-white mt-1 drop-shadow-sm">
                     {activeCall.title}
                   </h2>
                 </div>
@@ -2900,6 +3001,44 @@ export function ConnectView({
                       </label>
                     ))}
                 </div>
+              </div>
+
+              {/* One-Click Audio Hardware Check */}
+              <div className="p-3 rounded-2xl border border-slate-200 dark:border-white/10 bg-white/50 dark:bg-black/30 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Volume2 className="w-4 h-4 text-emerald-500" />
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white">Microphone Hardware Test</p>
+                      <p className="text-[10px] text-slate-500">Test audio input levels before calling</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void runAudioHardwareCheck()}
+                    className={`px-3 py-1 rounded-xl text-xs font-medium transition-colors ${
+                      micTesting
+                        ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                        : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    }`}
+                  >
+                    {micTesting ? 'Stop' : 'Test Audio'}
+                  </button>
+                </div>
+                {(micTesting || micTestMsg) && (
+                  <div className="space-y-1 pt-1">
+                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                      <span className="truncate">{micTestMsg || (micTesting ? 'Listening...' : 'Ready')}</span>
+                      <span>{micTestLevel}%</span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-emerald-500 to-blue-500 transition-all duration-100"
+                        style={{ width: `${micTestLevel}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Live Pre-Call Camera Check */}

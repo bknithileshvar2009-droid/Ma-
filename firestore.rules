@@ -942,6 +942,43 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPushSubscription(data, subId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'endpoint', 'platform', 'userAgent', 'enabled', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'endpoint', 'platform', 'userAgent', 'enabled', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == subId &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        data.endpoint is string && data.endpoint.size() >= 10 && data.endpoint.size() <= 2048 &&
+        data.platform is string && data.platform.size() <= 40 &&
+        data.userAgent is string && data.userAgent.size() <= 250 &&
+        data.enabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPersonalReminder(data, reminderId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'title', 'body', 'targetTab', 'remindAtMs', 'sent', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'title', 'body', 'targetTab', 'remindAtMs', 'sent', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == reminderId &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.body is string && data.body.size() <= 240 &&
+        data.targetTab is string && data.targetTab.size() >= 1 && data.targetTab.size() <= 40 &&
+        data.remindAtMs is number && data.remindAtMs > 0 &&
+        data.sent is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -997,7 +1034,7 @@ service cloud.firestore {
 
     match /profiles/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin() || isApprovedMember());
-      allow list: if isAdmin() || (isApprovedMember() && existing().status == 'approved');
+      allow list: if isAdmin() || isApprovedMember();
 
       allow create: if isOwner(uid) &&
         isValidId(uid) &&
@@ -2142,6 +2179,50 @@ service cloud.firestore {
       allow delete: if isAdmin() || (
         isApprovedMember() && isValidId(itemId) && existing().creatorUid == request.auth.uid
       );
+    }
+
+    match /push_subscriptions/{subId} {
+      allow get: if isValidId(subId) && (
+        isAdmin() || (isVerified() && existing().uid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (
+        isVerified() && existing().uid == request.auth.uid
+      );
+      allow create: if isVerified() &&
+        isValidId(subId) &&
+        isValidPushSubscription(incoming(), subId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(subId) &&
+        isValidPushSubscription(incoming(), subId) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() || (
+        isVerified() && isValidId(subId) && existing().uid == request.auth.uid
+      );
+    }
+
+    match /personal_reminders/{reminderId} {
+      allow get: if isValidId(reminderId) && isVerified() && existing().uid == request.auth.uid;
+      allow list: if isVerified() && existing().uid == request.auth.uid;
+      allow create: if isVerified() &&
+        isValidId(reminderId) &&
+        isValidPersonalReminder(incoming(), reminderId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(reminderId) &&
+        isValidPersonalReminder(incoming(), reminderId) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(reminderId) && existing().uid == request.auth.uid;
     }
   }
 }

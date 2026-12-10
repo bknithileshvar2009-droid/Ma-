@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { createRequire } from 'module';
@@ -9,6 +10,7 @@ import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 
 const require = createRequire(import.meta.url);
+const webpush = require('web-push');
 const firebaseConfig = require('./firebase-applet-config.json') as { projectId: string };
 
 const __filename = fileURLToPath(import.meta.url);
@@ -21,8 +23,163 @@ if (getApps().length === 0) {
 }
 
 const PORT = Number(process.env.PORT) || 3000;
+const APP_VERSION = '3.0.0';
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+
+interface VapidConfig {
+  configured: boolean;
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+  error?: string;
+}
+
+function getVapidConfig(): VapidConfig {
+  const publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  const rawSubject = (process.env.VAPID_SUBJECT || 'mailto:notifications@ma2circle.app').trim();
+  const subject =
+    rawSubject.startsWith('mailto:') || rawSubject.startsWith('https://')
+      ? rawSubject
+      : 'mailto:notifications@ma2circle.app';
+
+  if (!publicKey || !privateKey) {
+    return {
+      configured: false,
+      publicKey: '',
+      privateKey: '',
+      subject,
+      error: 'VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be configured in server Secrets.',
+    };
+  }
+
+  try {
+    webpush.setVapidDetails(subject, publicKey, privateKey);
+    return { configured: true, publicKey, privateKey, subject };
+  } catch (err) {
+    return {
+      configured: false,
+      publicKey: '',
+      privateKey: '',
+      subject,
+      error: err instanceof Error ? err.message : 'Invalid VAPID key configuration.',
+    };
+  }
+}
+
+interface StoredPushSubscription {
+  id: string;
+  uid: string;
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+  platform: string;
+  deviceLabel: string;
+  updatedAt: number;
+}
+
+const pushStore = new Map<string, Map<string, StoredPushSubscription>>();
+const reminderTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function hashEndpoint(endpoint: string): string {
+  return crypto.createHash('sha256').update(endpoint).digest('hex').slice(0, 24);
+}
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (
+    lower === 'localhost' ||
+    lower === '::1' ||
+    lower === '[::1]' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  return false;
+}
+
+function validatePushSubscription(
+  raw: unknown,
+): { endpoint: string; keys: { p256dh: string; auth: string } } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const sub = raw as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
+  if (typeof sub.endpoint !== 'string' || sub.endpoint.length < 12 || sub.endpoint.length > 2048) {
+    return null;
+  }
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(sub.endpoint);
+  } catch {
+    return null;
+  }
+  if (parsedUrl.protocol !== 'https:' || isPrivateOrLocalHostname(parsedUrl.hostname)) {
+    return null;
+  }
+  const p256dh = typeof sub.keys?.p256dh === 'string' ? sub.keys.p256dh.trim() : '';
+  const auth = typeof sub.keys?.auth === 'string' ? sub.keys.auth.trim() : '';
+  if (p256dh.length < 16 || p256dh.length > 512 || auth.length < 8 || auth.length > 256) {
+    return null;
+  }
+  return { endpoint: parsedUrl.toString(), keys: { p256dh, auth } };
+}
+
+async function sendWebPushToUser(
+  uid: string,
+  payload: { title: string; body: string; tab?: string; url?: string; tag?: string; category?: string },
+): Promise<{ sent: number; failed: number }> {
+  const vapid = getVapidConfig();
+  if (!vapid.configured) {
+    return { sent: 0, failed: 0 };
+  }
+  const userMap = pushStore.get(uid);
+  if (!userMap || userMap.size === 0) {
+    return { sent: 0, failed: 0 };
+  }
+  const serialized = JSON.stringify({
+    title: payload.title.slice(0, 100),
+    body: payload.body.slice(0, 240),
+    tab: payload.tab || 'notifications',
+    url: payload.url || `/?tab=${encodeURIComponent(payload.tab || 'notifications')}`,
+    tag: payload.tag || `ma2-${payload.tab || 'notifications'}`,
+    category: payload.category || 'activity',
+  });
+
+  let sent = 0;
+  let failed = 0;
+  for (const [id, record] of Array.from(userMap.entries())) {
+    try {
+      await webpush.sendNotification(
+        {
+          endpoint: record.endpoint,
+          keys: record.keys,
+        },
+        serialized,
+        { TTL: 3600 },
+      );
+      sent += 1;
+    } catch (err: unknown) {
+      const statusCode = (err as { statusCode?: number })?.statusCode;
+      if (statusCode === 404 || statusCode === 410) {
+        userMap.delete(id);
+      }
+      failed += 1;
+    }
+  }
+  return { sent, failed };
+}
 
 function getGeminiApiKey(): string {
   return (
@@ -186,8 +343,11 @@ async function startServer() {
 
   // Clean CORS & preflight handling for /api/* across preview and published URLs
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
-    res.setHeader('Vary', 'Origin');
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     if (req.method === 'OPTIONS') {
@@ -197,14 +357,353 @@ async function startServer() {
     next();
   });
 
+  app.get('/manifest.json', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'application/manifest+json');
+    res.json({
+      id: '/',
+      name: 'MA²',
+      short_name: 'MA²',
+      description: 'MA² (MA Squared) — Only Us. Our Own World.',
+      theme_color: '#05070D',
+      background_color: '#05070D',
+      display: 'standalone',
+      orientation: 'portrait-primary',
+      start_url: '/',
+      scope: '/',
+      categories: ['social', 'communication'],
+      icons: [
+        { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        {
+          src: '/pwa-maskable-512x512.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'maskable',
+        },
+      ],
+    });
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
+    const vapid = getVapidConfig();
     res.json({
       ok: true,
       service: 'ma2-v3',
+      appVersion: APP_VERSION,
       geminiConfigured: Boolean(getGeminiApiKey()),
+      pushConfigured: vapid.configured,
       environment: process.env.NODE_ENV || 'development',
     });
   });
+
+  app.get(
+    '/api/push/status',
+    requireFirebaseUser,
+    (req: AuthenticatedRequest, res: Response) => {
+      const vapid = getVapidConfig();
+      const userMap = req.uid ? pushStore.get(req.uid) : undefined;
+      res.json({
+        ok: true,
+        appVersion: APP_VERSION,
+        vapidConfigured: vapid.configured,
+        vapidError: vapid.configured ? null : vapid.error,
+        publicKey: vapid.configured ? vapid.publicKey : null,
+        deviceCountForUser: userMap ? userMap.size : 0,
+      });
+    },
+  );
+
+  app.get(
+    '/api/push/vapid-public-key',
+    requireFirebaseUser,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const vapid = getVapidConfig();
+      if (!vapid.configured) {
+        res.status(503).json({
+          ok: false,
+          vapidConfigured: false,
+          error: vapid.error || 'VAPID keys are not configured on the backend.',
+        });
+        return;
+      }
+      res.json({ ok: true, publicKey: vapid.publicKey });
+    },
+  );
+
+  app.post(
+    '/api/push/subscribe',
+    requireFirebaseUser,
+    (req: AuthenticatedRequest, res: Response) => {
+      const uid = req.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        subscription?: unknown;
+        platform?: unknown;
+        deviceLabel?: unknown;
+      };
+      const valid = validatePushSubscription(body.subscription);
+      if (!valid) {
+        res.status(400).json({ error: 'Invalid HTTPS Web Push subscription payload.' });
+        return;
+      }
+
+      const id = hashEndpoint(valid.endpoint);
+      const userMap = pushStore.get(uid) || new Map<string, StoredPushSubscription>();
+      userMap.set(id, {
+        id,
+        uid,
+        endpoint: valid.endpoint,
+        keys: valid.keys,
+        platform: typeof body.platform === 'string' ? body.platform.slice(0, 40) : 'web',
+        deviceLabel: typeof body.deviceLabel === 'string' ? body.deviceLabel.slice(0, 80) : 'Browser',
+        updatedAt: Date.now(),
+      });
+      pushStore.set(uid, userMap);
+      res.json({ ok: true, id, deviceCount: userMap.size });
+    },
+  );
+
+  app.post(
+    '/api/push/unsubscribe',
+    requireFirebaseUser,
+    (req: AuthenticatedRequest, res: Response) => {
+      const uid = req.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const body = (req.body || {}) as { endpoint?: unknown; all?: unknown };
+      const userMap = pushStore.get(uid);
+      if (!userMap) {
+        res.json({ ok: true, deviceCount: 0 });
+        return;
+      }
+      if (body.all === true) {
+        userMap.clear();
+      } else if (typeof body.endpoint === 'string' && body.endpoint.trim()) {
+        userMap.delete(hashEndpoint(body.endpoint.trim()));
+      }
+      res.json({ ok: true, deviceCount: userMap.size });
+    },
+  );
+
+  app.post(
+    '/api/push/test',
+    requireFirebaseUser,
+    async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+      const uid = req.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      if (!checkRateLimit(`push_test_${uid}`, 15, 5 * 60 * 1000)) {
+        res.status(429).json({ error: 'Too many test notifications. Please wait a moment.' });
+        return;
+      }
+
+      const vapid = getVapidConfig();
+      if (!vapid.configured) {
+        res.status(503).json({
+          ok: false,
+          vapidConfigured: false,
+          error: vapid.error || 'VAPID keys are not configured on the backend.',
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as { subscription?: unknown; tab?: unknown };
+      if (body.subscription) {
+        const valid = validatePushSubscription(body.subscription);
+        if (valid) {
+          const userMap = pushStore.get(uid) || new Map<string, StoredPushSubscription>();
+          const id = hashEndpoint(valid.endpoint);
+          userMap.set(id, {
+            id,
+            uid,
+            endpoint: valid.endpoint,
+            keys: valid.keys,
+            platform: 'web',
+            deviceLabel: 'Current Device',
+            updatedAt: Date.now(),
+          });
+          pushStore.set(uid, userMap);
+        }
+      }
+
+      const tab = typeof body.tab === 'string' ? body.tab.slice(0, 32) : 'settings';
+      const result = await sendWebPushToUser(uid, {
+        title: 'MA² Push Connected',
+        body: 'Real VAPID Web Push delivery is active for your MA² account.',
+        tab,
+        url: `/?tab=${encodeURIComponent(tab)}`,
+        tag: 'ma2-test-push',
+        category: 'app_update',
+      });
+
+      if (result.sent === 0 && result.failed === 0) {
+        res.status(404).json({
+          ok: false,
+          error: 'No active push subscription registered on this device yet. Click Enable Notifications first.',
+        });
+        return;
+      }
+
+      res.json({ ok: result.sent > 0, sent: result.sent, failed: result.failed });
+    },
+  );
+
+  app.post(
+    '/api/push/reminder',
+    requireFirebaseUser,
+    async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+      const uid = req.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      if (!checkRateLimit(`push_rem_${uid}`, 20, 5 * 60 * 1000)) {
+        res.status(429).json({ error: 'Reminder rate limit reached. Try again shortly.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        id?: unknown;
+        title?: unknown;
+        body?: unknown;
+        targetTab?: unknown;
+        delayMs?: unknown;
+      };
+
+      const title = typeof body.title === 'string' ? body.title.trim().slice(0, 100) : '';
+      const message = typeof body.body === 'string' ? body.body.trim().slice(0, 240) : '';
+      const targetTab = typeof body.targetTab === 'string' ? body.targetTab.trim().slice(0, 40) : 'universe';
+      const delayMs =
+        typeof body.delayMs === 'number' && Number.isFinite(body.delayMs)
+          ? Math.max(0, Math.min(body.delayMs, 24 * 60 * 60 * 1000))
+          : 0;
+      const reminderId =
+        typeof body.id === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(body.id)
+          ? body.id
+          : `rem_${Date.now()}`;
+
+      if (!title) {
+        res.status(400).json({ error: 'Reminder title is required.' });
+        return;
+      }
+
+      const vapid = getVapidConfig();
+      if (!vapid.configured) {
+        res.json({
+          ok: true,
+          delivery: 'local_only',
+          vapidConfigured: false,
+          scheduledFor: Date.now() + delayMs,
+        });
+        return;
+      }
+
+      const key = `${uid}:${reminderId}`;
+      const existingTimer = reminderTimers.get(key);
+      if (existingTimer) clearTimeout(existingTimer);
+
+      if (delayMs <= 1500) {
+        const result = await sendWebPushToUser(uid, {
+          title: `Reminder: ${title}`,
+          body: message || 'Tap to open inside MA².',
+          tab: targetTab,
+          url: `/?tab=${encodeURIComponent(targetTab)}`,
+          tag: `ma2-reminder-${reminderId}`,
+          category: 'reminder',
+        });
+        res.json({
+          ok: true,
+          delivery: 'web_push',
+          vapidConfigured: true,
+          sent: result.sent,
+          scheduledFor: Date.now(),
+        });
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        reminderTimers.delete(key);
+        void sendWebPushToUser(uid, {
+          title: `Reminder: ${title}`,
+          body: message || 'Tap to open inside MA².',
+          tab: targetTab,
+          url: `/?tab=${encodeURIComponent(targetTab)}`,
+          tag: `ma2-reminder-${reminderId}`,
+          category: 'reminder',
+        });
+      }, delayMs);
+      reminderTimers.set(key, timer);
+
+      res.json({
+        ok: true,
+        delivery: 'web_push_scheduled',
+        vapidConfigured: true,
+        scheduledFor: Date.now() + delayMs,
+      });
+    },
+  );
+
+  app.post(
+    '/api/push/notify',
+    requireFirebaseUser,
+    async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+      const uid = req.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      if (!checkRateLimit(`push_notify_${uid}`, 40, 5 * 60 * 1000)) {
+        res.status(429).json({ error: 'Notification dispatch rate limit reached.' });
+        return;
+      }
+      const vapid = getVapidConfig();
+      if (!vapid.configured) {
+        res.json({ ok: true, vapidConfigured: false, sent: 0, skipped: 0 });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        recipientUids?: unknown;
+        title?: unknown;
+        body?: unknown;
+        tab?: unknown;
+        category?: unknown;
+      };
+      const recipients = Array.isArray(body.recipientUids)
+        ? body.recipientUids
+            .filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128)
+            .slice(0, 50)
+        : [];
+      const title = typeof body.title === 'string' ? body.title.trim().slice(0, 100) : 'MA² Activity';
+      const message = typeof body.body === 'string' ? body.body.trim().slice(0, 240) : 'New activity in MA².';
+      const tab = typeof body.tab === 'string' ? body.tab.trim().slice(0, 40) : 'notifications';
+      const category = typeof body.category === 'string' ? body.category.trim().slice(0, 32) : 'activity';
+
+      let sent = 0;
+      let skipped = 0;
+      for (const targetUid of recipients) {
+        const result = await sendWebPushToUser(targetUid, {
+          title,
+          body: message,
+          tab,
+          url: `/?tab=${encodeURIComponent(tab)}`,
+          tag: `ma2-${category}-${tab}`,
+          category,
+        });
+        sent += result.sent;
+        if (result.sent === 0) skipped += 1;
+      }
+
+      res.json({ ok: true, vapidConfigured: true, sent, skipped });
+    },
+  );
 
   app.get(
     '/api/assistant/status',

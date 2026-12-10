@@ -22,6 +22,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'push-sw.js',
         ],
         manifest: {
           id: '/',
@@ -34,6 +35,7 @@ export default defineConfig(() => {
           orientation: 'portrait-primary',
           start_url: '/',
           scope: '/',
+          categories: ['social', 'communication'],
           icons: [
             {
               src: 'pwa-192x192.png',
@@ -54,8 +56,29 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          shortcuts: [
+            {
+              name: 'Chat 2.0',
+              short_name: 'Chat',
+              url: '/?tab=messages',
+              icons: [{src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png'}],
+            },
+            {
+              name: 'MA² Connect',
+              short_name: 'Connect',
+              url: '/?tab=connect',
+              icons: [{src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png'}],
+            },
+            {
+              name: 'Notifications',
+              short_name: 'Alerts',
+              url: '/?tab=notifications',
+              icons: [{src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png'}],
+            },
+          ],
         },
         workbox: {
+          importScripts: ['/push-sw.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,jpg}'],
           navigateFallback: '/index.html',

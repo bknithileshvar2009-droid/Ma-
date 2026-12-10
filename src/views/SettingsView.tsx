@@ -1,27 +1,49 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   EmailAuthProvider,
   reauthenticateWithCredential,
   signOut,
   updatePassword,
 } from 'firebase/auth';
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  AlarmClock,
   Bell,
+  BellOff,
   CheckCircle2,
   KeyRound,
   LogOut,
   MousePointer2,
   Palette,
+  Send,
   ShieldAlert,
+  Smartphone,
   Sparkles,
   Sun,
+  Trash2,
 } from 'lucide-react';
-import { OperationType, auth, db, handleFirestoreError } from '../lib/firebase';
+import { OperationType, auth, db, handleFirestoreError, makeSafeId } from '../lib/firebase';
 import { usePersonalization } from '../lib/personalization';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import {
+  showServiceWorkerNotification,
+  usePushNotifications,
+} from '../hooks/usePushNotifications';
 import type {
   AccentPreset,
   AnimationIntensity,
+  NavSection,
   Profile,
   ProfileVisibility,
   WallpaperPreset,
@@ -52,9 +74,17 @@ export function SettingsView({ profile }: SettingsViewProps) {
   const [notifyComments, setNotifyComments] = useState(profile.notifyComments);
   const [visibility, setVisibility] = useState<ProfileVisibility>(profile.profileVisibility);
 
-  const [browserPushState, setBrowserPushState] = useState<string>(() =>
-    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
-  );
+  const pwa = usePWAInstall();
+  const push = usePushNotifications(profile.uid);
+
+  const [reminders, setReminders] = useState<
+    Array<{ id: string; title: string; body: string; targetTab: string; remindAtMs: number; sent: boolean }>
+  >([]);
+  const [remTitle, setRemTitle] = useState('');
+  const [remBody, setRemBody] = useState('');
+  const [remTab, setRemTab] = useState<NavSection>('universe');
+  const [remMinutes, setRemMinutes] = useState<number>(15);
+  const [savingRem, setSavingRem] = useState(false);
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -66,15 +96,122 @@ export function SettingsView({ profile }: SettingsViewProps) {
     auth.currentUser?.providerData.some((p) => p.providerId === 'password'),
   );
 
-  const requestBrowserNotifications = async () => {
-    if (typeof Notification === 'undefined') {
-      setBrowserPushState('unsupported');
-      return;
+  useEffect(() => {
+    const q = query(
+      collection(db, 'personal_reminders'),
+      where('uid', '==', profile.uid),
+      limit(25),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map(
+            (d) =>
+              d.data() as {
+                id: string;
+                title: string;
+                body: string;
+                targetTab: string;
+                remindAtMs: number;
+                sent: boolean;
+              },
+          )
+          .sort((a, b) => b.remindAtMs - a.remindAtMs);
+        setReminders(list);
+      },
+      () => {},
+    );
+    return unsub;
+  }, [profile.uid]);
+
+  const handleCreateReminder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = remTitle.trim().slice(0, 100);
+    if (!cleanTitle) return;
+    setSavingRem(true);
+    setError('');
+    setNotice('');
+
+    const reminderId = makeSafeId('rem');
+    const delayMs = Math.max(0, remMinutes) * 60 * 1000;
+    const remindAtMs = Date.now() + delayMs;
+    const cleanBody = remBody.trim().slice(0, 240);
+
+    try {
+      await setDoc(doc(db, 'personal_reminders', reminderId), {
+        id: reminderId,
+        uid: profile.uid,
+        title: cleanTitle,
+        body: cleanBody,
+        targetTab: remTab,
+        remindAtMs,
+        sent: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const token = await auth.currentUser?.getIdToken();
+      if (token) {
+        await fetch('/api/push/reminder', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            id: reminderId,
+            title: cleanTitle,
+            body: cleanBody || 'Tap to open inside MA².',
+            targetTab: remTab,
+            delayMs,
+          }),
+        }).catch(() => {});
+      }
+
+      if (delayMs === 0 && push.permission === 'granted') {
+        await showServiceWorkerNotification({
+          title: `Reminder: ${cleanTitle}`,
+          body: cleanBody || 'Tap to open inside MA².',
+          tab: remTab,
+          tag: `ma2-rem-${reminderId}`,
+        });
+      } else if (delayMs > 0 && delayMs <= 3600 * 1000) {
+        window.setTimeout(() => {
+          if (Notification.permission === 'granted') {
+            void showServiceWorkerNotification({
+              title: `Reminder: ${cleanTitle}`,
+              body: cleanBody || 'Tap to open inside MA².',
+              tab: remTab,
+              tag: `ma2-rem-${reminderId}`,
+            });
+          }
+          void updateDoc(doc(db, 'personal_reminders', reminderId), {
+            sent: true,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }, delayMs);
+      }
+
+      setRemTitle('');
+      setRemBody('');
+      setNotice(
+        remMinutes === 0
+          ? 'Instant reminder triggered.'
+          : `Personal reminder scheduled for ${remMinutes} minute(s) from now.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save reminder.');
+    } finally {
+      setSavingRem(false);
     }
-    const perm = await Notification.requestPermission();
-    setBrowserPushState(perm);
-    if (perm === 'granted') {
-      setNotice('Browser alerts enabled! Live MA² notifications will also alert your device.');
+  };
+
+  const handleDeleteReminder = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'personal_reminders', id));
+    } catch {
+      // Ignore cleanup errors
     }
   };
 
@@ -153,17 +290,153 @@ export function SettingsView({ profile }: SettingsViewProps) {
 
   return (
     <div className="max-w-3xl space-y-6">
-      {notice && (
+      {(notice || push.notice) && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-700 dark:text-emerald-200 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{notice}</span>
+          <span>{notice || push.notice}</span>
         </div>
       )}
-      {error && (
+      {(error || push.error) && (
         <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-700 dark:text-rose-200">
-          {error}
+          {error || push.error}
         </div>
       )}
+
+      {/* Installation & Push Status Dashboard */}
+      <section className="ma2-glass rounded-3xl p-6 space-y-5 border border-blue-500/20">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600/20 to-violet-600/20 border border-blue-500/30 flex items-center justify-center text-blue-500">
+              <Smartphone className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                MA² App Installation &amp; Push Dashboard
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Standalone PWA status, VAPID push subscription, and device diagnostics
+              </p>
+            </div>
+          </div>
+          <span className="font-mono text-[11px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-100/80 dark:bg-white/5 text-slate-700 dark:text-slate-300">
+            App v{pwa.appVersion}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100/70 dark:bg-black/30 p-3.5 space-y-1">
+            <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              App Installation
+            </p>
+            <p
+              className={`text-sm font-semibold ${
+                pwa.isInstalled
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-blue-600 dark:text-blue-300'
+              }`}
+            >
+              {pwa.isInstalled
+                ? 'Installed (Standalone)'
+                : pwa.canInstallNative
+                  ? 'Ready for 1-Tap Install'
+                  : pwa.isIOS
+                    ? 'iOS Safari Add to Home'
+                    : 'Web Browser Mode'}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100/70 dark:bg-black/30 p-3.5 space-y-1">
+            <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Notification Permission
+            </p>
+            <p
+              className={`text-sm font-semibold capitalize ${
+                push.permission === 'granted'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : push.permission === 'denied'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-amber-600 dark:text-amber-300'
+              }`}
+            >
+              {push.permission === 'default' ? 'Not Requested' : push.permission}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100/70 dark:bg-black/30 p-3.5 space-y-1">
+            <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Push Subscription
+            </p>
+            <p
+              className={`text-sm font-semibold ${
+                push.subscribed
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {push.subscribed
+                ? `Subscribed (${Math.max(1, push.backendDeviceCount)} device)`
+                : push.vapidConfigured === false
+                  ? 'Awaiting Server VAPID Keys'
+                  : 'Not Subscribed'}
+            </p>
+          </div>
+        </div>
+
+        {push.vapidConfigured === false && (
+          <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+            <strong>Backend Web Push setup needed:</strong> Add{' '}
+            <code className="font-mono">VAPID_PUBLIC_KEY</code> and{' '}
+            <code className="font-mono">VAPID_PRIVATE_KEY</code> in AI Studio Secrets (generated via{' '}
+            <code className="font-mono">npx web-push generate-vapid-keys</code>) to enable background
+            push delivery while MA² is closed.
+          </div>
+        )}
+
+        {push.isIOS && !push.isStandalone && (
+          <div className="rounded-xl border border-blue-500/30 bg-blue-600/10 p-3 text-xs text-blue-800 dark:text-blue-200 leading-relaxed">
+            <strong>iPhone / iPad Push Requirement:</strong> On iOS Safari, tap{' '}
+            <strong>Share → Add to Home Screen</strong> first, then open MA² from your Home Screen
+            to enable Web Push notifications (iOS 16.4+).
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <PWAInstallButton showInstalledStatus />
+
+          {!push.subscribed ? (
+            <button
+              type="button"
+              disabled={push.busy || push.permission === 'unsupported'}
+              onClick={() => void push.enableNotifications()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              {push.busy ? 'Enabling...' : 'Enable Notifications'}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={push.busy}
+                onClick={() => void push.sendTestPush()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Send Test Push
+              </button>
+              <button
+                type="button"
+                disabled={push.busy}
+                onClick={() => void push.unsubscribeNotifications()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-200 text-xs font-medium transition-colors"
+              >
+                <BellOff className="w-3.5 h-3.5" />
+                Unsubscribe Push
+              </button>
+            </>
+          )}
+        </div>
+      </section>
 
       {/* Personalization Suite (§16) */}
       <section className="ma2-glass rounded-3xl p-6 space-y-5">
@@ -174,7 +447,6 @@ export function SettingsView({ profile }: SettingsViewProps) {
               MA² Personalization Studio
             </h2>
           </div>
-          <PWAInstallButton showInstalledStatus />
         </div>
 
         {/* Light / Dark Theme */}
@@ -317,25 +589,9 @@ export function SettingsView({ profile }: SettingsViewProps) {
               Notifications &amp; Privacy
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Control circle alerts, browser notifications, and directory visibility.
+              Control circle alerts, personal push reminders, and directory visibility.
             </p>
           </div>
-
-          {browserPushState !== 'unsupported' && (
-            <button
-              type="button"
-              onClick={() => void requestBrowserNotifications()}
-              disabled={browserPushState === 'granted'}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-medium whitespace-nowrap ${
-                browserPushState === 'granted'
-                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                  : 'border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 text-slate-800 dark:text-slate-200'
-              }`}
-            >
-              <Bell className="w-3.5 h-3.5" />
-              {browserPushState === 'granted' ? 'Browser Alerts Active' : 'Enable Browser Alerts'}
-            </button>
-          )}
         </div>
 
         <div className="divide-y divide-slate-200 dark:divide-white/10">
@@ -404,6 +660,105 @@ export function SettingsView({ profile }: SettingsViewProps) {
         >
           Save Notification &amp; Privacy Settings
         </button>
+      </section>
+
+      {/* Personal Reminders */}
+      <section className="ma2-glass rounded-3xl p-6 space-y-4">
+        <div className="flex items-center gap-2">
+          <AlarmClock className="w-4 h-4 text-violet-500" />
+          <div>
+            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+              Personal Push Reminders
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Schedule a personal reminder alert that opens directly to your chosen MA² screen.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleCreateReminder} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <input
+            type="text"
+            required
+            maxLength={100}
+            value={remTitle}
+            onChange={(e) => setRemTitle(e.target.value)}
+            placeholder="Reminder title (e.g. Join study sprint)"
+            className="px-3.5 py-2.5 rounded-xl ma2-input text-xs focus:outline-none focus:border-blue-500"
+          />
+          <input
+            type="text"
+            maxLength={240}
+            value={remBody}
+            onChange={(e) => setRemBody(e.target.value)}
+            placeholder="Optional note..."
+            className="px-3.5 py-2.5 rounded-xl ma2-input text-xs focus:outline-none focus:border-blue-500"
+          />
+          <select
+            value={remTab}
+            onChange={(e) => setRemTab(e.target.value as NavSection)}
+            aria-label="Reminder target screen"
+            className="px-3.5 py-2.5 rounded-xl ma2-input text-xs"
+          >
+            <option value="universe">Open MA² Universe</option>
+            <option value="messages">Open Chat 2.0</option>
+            <option value="connect">Open MA² Connect</option>
+            <option value="events">Open Events &amp; Polls</option>
+            <option value="announcements">Open Announcements</option>
+            <option value="study">Open Study Zone</option>
+          </select>
+          <div className="flex gap-2">
+            <select
+              value={remMinutes}
+              onChange={(e) => setRemMinutes(Number(e.target.value))}
+              aria-label="Reminder timing"
+              className="flex-1 px-3.5 py-2.5 rounded-xl ma2-input text-xs"
+            >
+              <option value={0}>Send Now</option>
+              <option value={1}>In 1 minute</option>
+              <option value={15}>In 15 minutes</option>
+              <option value={60}>In 1 hour</option>
+              <option value={180}>In 3 hours</option>
+            </select>
+            <button
+              type="submit"
+              disabled={savingRem || !remTitle.trim()}
+              className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap"
+            >
+              {savingRem ? 'Saving...' : 'Schedule'}
+            </button>
+          </div>
+        </form>
+
+        {reminders.length > 0 && (
+          <div className="space-y-2 pt-1">
+            {reminders.map((r) => (
+              <div
+                key={r.id}
+                className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/60 dark:bg-black/25 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold text-slate-900 dark:text-white truncate">{r.title}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {new Date(r.remindAtMs).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}{' '}
+                    · Opens {r.targetTab}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteReminder(r.id)}
+                  aria-label="Delete reminder"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Password Security */}

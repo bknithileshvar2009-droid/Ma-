@@ -5,8 +5,12 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+export const MA2_APP_VERSION = '3.0.0';
+
 let globalDeferredPrompt: BeforeInstallPromptEvent | null = null;
 let globalIsInstalled = false;
+let globalJustInstalled = false;
+let globalPromptDismissedInSession = false;
 const listeners = new Set<() => void>();
 let initialized = false;
 
@@ -18,6 +22,7 @@ function checkStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   return (
     window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: fullscreen)').matches ||
     (window.navigator as unknown as { standalone?: boolean }).standalone === true
   );
 }
@@ -44,6 +49,7 @@ export function initPWAInstallTracking() {
 
   window.addEventListener('appinstalled', () => {
     globalIsInstalled = true;
+    globalJustInstalled = true;
     globalDeferredPrompt = null;
     notifyListeners();
   });
@@ -60,7 +66,6 @@ export function usePWAInstall() {
     initPWAInstallTracking();
     const listener = () => setTick((t) => t + 1);
     listeners.add(listener);
-    // Sync current standalone state on mount
     const currentStandalone = checkStandalone();
     if (currentStandalone !== globalIsInstalled) {
       globalIsInstalled = currentStandalone;
@@ -90,30 +95,52 @@ export function usePWAInstall() {
       }
     })();
 
-  const promptInstall = async () => {
-    if (!globalDeferredPrompt) return false;
+  const supportsServiceWorker =
+    typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
+
+  const supportsInstall =
+    !isInIframe &&
+    supportsServiceWorker &&
+    (Boolean(globalDeferredPrompt) || isIOS || isAndroid || !isSafari);
+
+  const promptInstall = async (): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
+    if (!globalDeferredPrompt) return 'unavailable';
     try {
       await globalDeferredPrompt.prompt();
       const result = await globalDeferredPrompt.userChoice;
+      globalDeferredPrompt = null;
       if (result.outcome === 'accepted') {
-        globalDeferredPrompt = null;
         globalIsInstalled = true;
+        globalJustInstalled = true;
         notifyListeners();
-        return true;
+        return 'accepted';
       }
-      return false;
+      globalPromptDismissedInSession = true;
+      notifyListeners();
+      return 'dismissed';
     } catch {
-      return false;
+      return 'unavailable';
     }
   };
 
+  const dismissSuccessScreen = () => {
+    globalJustInstalled = false;
+    notifyListeners();
+  };
+
   return {
+    appVersion: MA2_APP_VERSION,
     canInstallNative: Boolean(globalDeferredPrompt),
+    supportsInstall,
+    supportsServiceWorker,
     isInstalled: globalIsInstalled,
+    justInstalled: globalJustInstalled,
+    promptDismissedInSession: globalPromptDismissedInSession,
     isIOS,
     isAndroid,
     isSafari,
     isInIframe,
     promptInstall,
+    dismissSuccessScreen,
   };
 }
