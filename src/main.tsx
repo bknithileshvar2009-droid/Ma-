@@ -7,12 +7,19 @@ import './index.css';
 initPWAInstallTracking();
 
 if ('serviceWorker' in navigator) {
-  registerSW({
-    immediate: true,
-    onRegisterError(error) {
-      console.warn('Service worker registration skipped:', error);
-    },
-  });
+  if (import.meta.env.PROD) {
+    registerSW({
+      immediate: true,
+      onRegisterError(error) {
+        console.warn('Service worker registration skipped:', error);
+      },
+    });
+  } else {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) => Promise.all(registrations.map((reg) => reg.unregister())))
+      .catch(() => {});
+  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
