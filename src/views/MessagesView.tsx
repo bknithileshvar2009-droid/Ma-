@@ -20,7 +20,6 @@ import {
   Camera,
   Check,
   CheckCheck,
-  ChevronDown,
   Copy,
   Edit3,
   FileText,
@@ -108,7 +107,12 @@ export function MessagesView({
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [contextMenuMsg, setContextMenuMsg] = useState<ChatMessage | null>(null);
-  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+  const [mobileViewport, setMobileViewport] = useState<{
+    height: number;
+    offsetTop: number;
+  } | null>(null);
+  const [messageLimit, setMessageLimit] = useState(100);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
 
   // Home chat tabs & search
   const [chatTab, setChatTab] = useState<'all' | 'unread' | 'friends' | 'groups' | 'archived'>('all');
@@ -157,7 +161,14 @@ export function MessagesView({
   const [creatingChat, setCreatingChat] = useState(false);
   const [newChatError, setNewChatError] = useState('');
 
+  const feedRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const didInitialScrollRef = useRef(false);
+  const isNearBottomRef = useRef(true);
+  const pendingScrollAdjustRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(
+    null,
+  );
+  const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
   const typingTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -270,32 +281,46 @@ export function MessagesView({
     };
   }, []);
 
-  // Track mobile virtual keyboard height via visualViewport so composer docks smoothly
+  // Lock mobile conversation strictly to visualViewport so keyboard never pushes header off-screen or clips composer
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.visualViewport) return;
+    if (typeof window === 'undefined') return;
     const vv = window.visualViewport;
-    const handleResize = () => {
+    const syncViewport = () => {
       if (window.innerWidth < 768 && activeConversationId) {
-        setViewportHeight(Math.round(vv.height));
+        if (vv) {
+          setMobileViewport({
+            height: Math.round(vv.height),
+            offsetTop: Math.max(0, Math.round(vv.offsetTop)),
+          });
+        } else {
+          setMobileViewport({ height: window.innerHeight, offsetTop: 0 });
+        }
       } else {
-        setViewportHeight(null);
+        setMobileViewport(null);
       }
     };
-    handleResize();
-    vv.addEventListener('resize', handleResize);
-    window.addEventListener('resize', handleResize);
+    syncViewport();
+    vv?.addEventListener('resize', syncViewport);
+    vv?.addEventListener('scroll', syncViewport);
+    window.addEventListener('resize', syncViewport);
     return () => {
-      vv.removeEventListener('resize', handleResize);
-      window.removeEventListener('resize', handleResize);
+      vv?.removeEventListener('resize', syncViewport);
+      vv?.removeEventListener('scroll', syncViewport);
+      window.removeEventListener('resize', syncViewport);
     };
   }, [activeConversationId]);
 
-  // Close overlays on Escape or conversation switch
+  // Reset per-conversation scroll & overlay state when switching chats
   useEffect(() => {
     setContextMenuMsg(null);
     setHeaderMenuOpen(false);
     setAttachMenuOpen(false);
     setEmojiPickerOpen(false);
+    setMessageLimit(100);
+    setHasMoreMessages(false);
+    didInitialScrollRef.current = false;
+    isNearBottomRef.current = true;
+    pendingScrollAdjustRef.current = null;
   }, [activeConversationId]);
 
   useEffect(() => {
@@ -311,12 +336,12 @@ export function MessagesView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Auto-grow message composer textarea
+  // Auto-grow message composer textarea cleanly (1–5 lines)
   useEffect(() => {
     const el = composerRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
   }, [text]);
 
   // Support Android/browser back button returning from conversation to chat list
@@ -356,21 +381,29 @@ export function MessagesView({
     void batch.commit().catch(() => {});
   }, [activeConversation, notifications, currentUser.uid]);
 
-  // Subscribe to messages & member typing/read state
+  // Subscribe to newest N messages (descending query reversed to chronological) + member state
   useEffect(() => {
     if (!activeConversationId) {
       setMessages([]);
       setMembersState([]);
+      setHasMoreMessages(false);
       return;
     }
 
     const msgPath = `conversations/${activeConversationId}/messages`;
-    const msgQuery = query(collection(db, msgPath), orderBy('createdAt', 'asc'), limit(200));
+    const msgQuery = query(
+      collection(db, msgPath),
+      orderBy('createdAt', 'desc'),
+      limit(messageLimit),
+    );
     const unsubMessages = onSnapshot(
       msgQuery,
       (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }));
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }))
+          .reverse();
         setMessages(list);
+        setHasMoreMessages(snap.docs.length >= messageLimit);
         const memberRef = doc(db, 'conversations', activeConversationId, 'members', currentUser.uid);
         void getDoc(memberRef)
           .then((memberSnap) => {
@@ -411,13 +444,42 @@ export function MessagesView({
       unsubMessages();
       unsubMembers();
     };
-  }, [activeConversationId, currentUser.uid, currentUser.displayName]);
+  }, [activeConversationId, messageLimit, currentUser.uid, currentUser.displayName]);
 
+  // Smart scroll: instant bottom on open, preserve scroll when loading older messages, smooth on new arrival near bottom
   useEffect(() => {
-    if (!searchQuery.trim()) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = feedRef.current;
+    if (!el || searchQuery.trim()) return;
+
+    if (pendingScrollAdjustRef.current) {
+      const { prevScrollHeight, prevScrollTop } = pendingScrollAdjustRef.current;
+      pendingScrollAdjustRef.current = null;
+      const delta = el.scrollHeight - prevScrollHeight;
+      el.scrollTop = prevScrollTop + Math.max(0, delta);
+      return;
     }
-  }, [messages.length, activeConversationId, searchQuery]);
+
+    if (!didInitialScrollRef.current) {
+      if (messages.length > 0) {
+        didInitialScrollRef.current = true;
+        el.scrollTop = el.scrollHeight;
+      }
+      return;
+    }
+
+    const lastMsg = messages[messages.length - 1];
+    const isOwnLatest = lastMsg?.senderId === currentUser.uid;
+    if (isNearBottomRef.current || isOwnLatest) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    }
+  }, [messages, activeConversationId, searchQuery, currentUser.uid]);
+
+  // Keep latest message visible when Android/iOS keyboard opens if user was already near bottom
+  useEffect(() => {
+    const el = feedRef.current;
+    if (!el || !mobileViewport || !isNearBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [mobileViewport?.height]);
 
   const updateTypingState = (isTyping: boolean) => {
     if (!activeConversationId) return;
@@ -1059,8 +1121,10 @@ export function MessagesView({
     return result;
   }, [visibleMessages]);
 
-  const startLongPress = (msg: ChatMessage) => {
+  const startLongPress = (msg: ChatMessage, e: React.TouchEvent) => {
     if (msg.deleted) return;
+    const touch = e.touches[0];
+    touchStartPosRef.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
     if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = window.setTimeout(() => {
       setContextMenuMsg(msg);
@@ -1074,11 +1138,41 @@ export function MessagesView({
     }, 420);
   };
 
+  const handleLongPressMove = (e: React.TouchEvent) => {
+    const start = touchStartPosRef.current;
+    const touch = e.touches[0];
+    if (!start || !touch) {
+      cancelLongPress();
+      return;
+    }
+    if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > 8) {
+      cancelLongPress();
+    }
+  };
+
   const cancelLongPress = () => {
+    touchStartPosRef.current = null;
     if (longPressTimerRef.current) {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
+  };
+
+  const handleLoadOlderMessages = () => {
+    const el = feedRef.current;
+    if (el) {
+      pendingScrollAdjustRef.current = {
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+      };
+    }
+    setMessageLimit((prev) => prev + 100);
+  };
+
+  const handleFeedScroll = () => {
+    const el = feedRef.current;
+    if (!el) return;
+    isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
   };
 
   const formatRecordTimer = (sec: number) => {
@@ -1091,10 +1185,7 @@ export function MessagesView({
   const activeDisplay = activeConversation ? getConversationDisplay(activeConversation) : null;
 
   return (
-    <div
-      className="h-full w-full flex overflow-hidden bg-white dark:bg-[#111B21] relative"
-      style={viewportHeight ? { height: `${viewportHeight}px` } : undefined}
-    >
+    <div className="h-full w-full max-w-full flex overflow-hidden bg-white dark:bg-[#111B21] relative">
       {/* Hidden native file pickers triggered by compact Attachment menu */}
       <input
         ref={mediaInputRef}
@@ -1307,12 +1398,22 @@ export function MessagesView({
         </button>
       </section>
 
-      {/* RIGHT PANE: Full-Screen Native Conversation */}
+      {/* RIGHT PANE: Dedicated Full-Screen Conversation (Strict Flex Column, Zero Overlap) */}
       <section
         aria-label="Active Conversation"
-        className={`flex-1 min-w-0 min-h-0 flex flex-col ma2-chat-bg relative ${
-          activeConversationId ? 'flex' : 'hidden md:flex'
-        }`}
+        style={
+          activeConversationId && mobileViewport
+            ? {
+                top: `${mobileViewport.offsetTop}px`,
+                height: `${mobileViewport.height}px`,
+              }
+            : undefined
+        }
+        className={
+          activeConversationId
+            ? 'fixed inset-x-0 top-0 z-40 h-[100dvh] w-full max-w-full flex flex-col overflow-hidden ma2-chat-bg md:static md:z-auto md:h-full md:flex-1 md:min-w-0 md:min-h-0'
+            : 'hidden md:flex md:flex-1 md:min-w-0 md:min-h-0 md:flex-col md:overflow-hidden ma2-chat-bg relative'
+        }
       >
         {!activeConversation || !activeDisplay ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
@@ -1335,15 +1436,15 @@ export function MessagesView({
           </div>
         ) : (
           <>
-            {/* Compact Native Chat Header — ZERO website clutter */}
-            <header className="shrink-0 pt-safe bg-[#F0F2F5] dark:bg-[#202C33] border-b border-black/[0.08] dark:border-white/[0.06] z-20">
-              <div className="h-14 px-2 sm:px-4 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            {/* 1. Compact Native Contact Header — ZERO global website clutter */}
+            <header className="shrink-0 w-full max-w-full pt-safe bg-[#F0F2F5] dark:bg-[#202C33] border-b border-black/[0.08] dark:border-white/[0.06] z-20">
+              <div className="h-14 px-1.5 sm:px-3.5 flex items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+                <div className="flex items-center gap-1.5 sm:gap-2.5 flex-1 min-w-0">
                   <button
                     type="button"
                     onClick={() => onSelectConversation(null)}
                     aria-label="Back to chats"
-                    className="md:hidden w-10 h-10 -ml-1 rounded-full hover:bg-black/5 dark:hover:bg-white/[0.08] text-[#111B21] dark:text-[#E9EDEF] flex items-center justify-center shrink-0 transition-colors"
+                    className="md:hidden w-9 h-9 rounded-full hover:bg-black/5 dark:hover:bg-white/[0.08] text-[#111B21] dark:text-[#E9EDEF] flex items-center justify-center shrink-0 transition-colors"
                   >
                     <ArrowLeft className="w-5 h-5" />
                   </button>
@@ -1370,12 +1471,12 @@ export function MessagesView({
                     />
                   )}
 
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <h2 className="text-[15px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-tight">
                       {activeDisplay.title}
                     </h2>
                     <p
-                      className={`text-xs truncate leading-tight mt-0.5 ${
+                      className={`text-[11.5px] truncate leading-tight mt-0.5 ${
                         activeTypingMembers.length > 0 || activeDisplay.isOnline
                           ? 'text-[#008069] dark:text-[#00A884] font-medium'
                           : 'text-[#667781] dark:text-[#8696A0]'
@@ -1391,7 +1492,7 @@ export function MessagesView({
                 </div>
 
                 {/* Compact Call + 3-Dot Actions */}
-                <div className="flex items-center gap-0.5 sm:gap-1 shrink-0 relative">
+                <div className="flex items-center gap-0.5 shrink-0 relative">
                   {onStartCall && !activeDisplay.isBlocked && (
                     <>
                       <button
@@ -1407,9 +1508,9 @@ export function MessagesView({
                         }
                         title="Video call"
                         aria-label="Start video call"
-                        className="w-10 h-10 rounded-full hover:bg-black/5 dark:hover:bg-white/[0.08] text-[#54656F] dark:text-[#AEBAC1] hover:text-[#111B21] dark:hover:text-white flex items-center justify-center transition-colors"
+                        className="w-9 h-9 sm:w-10 sm:h-10 rounded-full hover:bg-black/5 dark:hover:bg-white/[0.08] text-[#54656F] dark:text-[#AEBAC1] hover:text-[#111B21] dark:hover:text-white flex items-center justify-center transition-colors"
                       >
-                        <Video className="w-5 h-5" />
+                        <Video className="w-[19px] h-[19px] sm:w-5 sm:h-5" />
                       </button>
 
                       <button
@@ -1425,9 +1526,9 @@ export function MessagesView({
                         }
                         title="Voice call"
                         aria-label="Start voice call"
-                        className="w-10 h-10 rounded-full hover:bg-black/5 dark:hover:bg-white/[0.08] text-[#54656F] dark:text-[#AEBAC1] hover:text-[#111B21] dark:hover:text-white flex items-center justify-center transition-colors"
+                        className="w-9 h-9 sm:w-10 sm:h-10 rounded-full hover:bg-black/5 dark:hover:bg-white/[0.08] text-[#54656F] dark:text-[#AEBAC1] hover:text-[#111B21] dark:hover:text-white flex items-center justify-center transition-colors"
                       >
-                        <Phone className="w-5 h-5" />
+                        <Phone className="w-[19px] h-[19px] sm:w-5 sm:h-5" />
                       </button>
                     </>
                   )}
@@ -1437,9 +1538,9 @@ export function MessagesView({
                     onClick={() => setHeaderMenuOpen((v) => !v)}
                     title="More options"
                     aria-label="More options"
-                    className="w-10 h-10 rounded-full hover:bg-black/5 dark:hover:bg-white/[0.08] text-[#54656F] dark:text-[#AEBAC1] hover:text-[#111B21] dark:hover:text-white flex items-center justify-center transition-colors"
+                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-full hover:bg-black/5 dark:hover:bg-white/[0.08] text-[#54656F] dark:text-[#AEBAC1] hover:text-[#111B21] dark:hover:text-white flex items-center justify-center transition-colors"
                   >
-                    <MoreVertical className="w-5 h-5" />
+                    <MoreVertical className="w-[19px] h-[19px] sm:w-5 sm:h-5" />
                   </button>
 
                   {headerMenuOpen && (
@@ -1567,11 +1668,27 @@ export function MessagesView({
               )}
             </header>
 
-            {/* Message Feed */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 md:px-10 py-3 space-y-1.5">
+            {/* 2. Scrollable Messages Area (flex-1, min-h-0, natural top-down flow) */}
+            <div
+              ref={feedRef}
+              onScroll={handleFeedScroll}
+              className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden overscroll-y-contain px-2.5 sm:px-6 md:px-10 py-2.5 flex flex-col gap-1.5"
+            >
+              {hasMoreMessages && !searchQuery.trim() && (
+                <div className="flex justify-center py-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleLoadOlderMessages}
+                    className="px-3.5 py-1 rounded-full bg-white/90 dark:bg-[#182229] text-[#54656F] dark:text-[#AEBAC1] hover:text-[#111B21] dark:hover:text-white text-xs font-medium shadow-xs transition-colors"
+                  >
+                    Load older messages
+                  </button>
+                </div>
+              )}
+
               {messagesWithDates.length === 0 ? (
-                <div className="h-full flex items-center justify-center">
-                  <p className="px-4 py-2 rounded-xl bg-white/90 dark:bg-[#182229] text-xs text-[#667781] dark:text-[#8696A0] shadow-xs">
+                <div className="my-auto flex items-center justify-center py-6">
+                  <p className="px-4 py-2 rounded-xl bg-white/90 dark:bg-[#182229] text-xs text-[#667781] dark:text-[#8696A0] shadow-xs text-center">
                     {searchQuery
                       ? 'No messages match your search.'
                       : 'Send a message to start the conversation.'}
@@ -1581,7 +1698,10 @@ export function MessagesView({
                 messagesWithDates.map((item, idx) => {
                   if (item.type === 'date') {
                     return (
-                      <div key={`date-${item.dateStr}-${idx}`} className="flex justify-center py-2">
+                      <div
+                        key={`date-${item.dateStr}-${idx}`}
+                        className="flex justify-center py-1.5 shrink-0"
+                      >
                         <span className="px-3 py-1 rounded-lg bg-white/90 dark:bg-[#182229] text-[#54656F] dark:text-[#8696A0] text-[11px] font-medium shadow-xs">
                           {item.dateStr}
                         </span>
@@ -1608,7 +1728,7 @@ export function MessagesView({
                   return (
                     <div
                       key={msg.id}
-                      className={`flex ${own ? 'justify-end' : 'justify-start'} ${
+                      className={`flex shrink-0 ${own ? 'justify-end' : 'justify-start'} ${
                         reactionEntries.length > 0 ? 'mb-3' : ''
                       }`}
                     >
@@ -1618,38 +1738,19 @@ export function MessagesView({
                           e.preventDefault();
                           setContextMenuMsg(msg);
                         }}
-                        onTouchStart={() => startLongPress(msg)}
-                        onTouchMove={cancelLongPress}
+                        onTouchStart={(e) => startLongPress(msg, e)}
+                        onTouchMove={handleLongPressMove}
                         onTouchEnd={cancelLongPress}
                         onTouchCancel={cancelLongPress}
-                        className={`group relative w-fit max-w-[84%] sm:max-w-[68%] lg:max-w-[62%] px-3 py-1.5 rounded-2xl shadow-xs ma2-touch-no-select transition-colors ${
+                        className={`relative w-fit max-w-[82%] sm:max-w-[68%] lg:max-w-[62%] px-3 py-1.5 rounded-2xl shadow-xs ma2-touch-no-select transition-colors ${
                           own
                             ? 'bg-[#D9FDD3] dark:bg-[#005C4B] text-[#111B21] dark:text-[#E9EDEF] rounded-tr-[4px]'
                             : 'bg-white dark:bg-[#202C33] text-[#111B21] dark:text-[#E9EDEF] rounded-tl-[4px]'
                         }`}
                       >
-                        {/* Subtle single hover chevron on desktop (zero permanent clutter!) */}
-                        {!msg.deleted && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setContextMenuMsg(msg);
-                            }}
-                            aria-label="Message options"
-                            className={`hidden md:flex absolute top-1 right-1 w-6 h-6 rounded-full items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity z-10 ${
-                              own
-                                ? 'bg-[#D9FDD3]/95 dark:bg-[#005C4B]/95 text-[#54656F] dark:text-[#AEBAC1]'
-                                : 'bg-white/95 dark:bg-[#202C33]/95 text-[#54656F] dark:text-[#AEBAC1]'
-                            }`}
-                          >
-                            <ChevronDown className="w-4 h-4" />
-                          </button>
-                        )}
-
                         {/* Group sender name */}
                         {!own && activeConversation.type === 'group' && (
-                          <p className="text-xs font-semibold text-[#008069] dark:text-[#00A884] mb-0.5 pr-4">
+                          <p className="text-xs font-semibold text-[#008069] dark:text-[#00A884] mb-0.5">
                             {msg.senderName}
                           </p>
                         )}
@@ -1759,10 +1860,10 @@ export function MessagesView({
                             )}
 
                             {/* Message Text + Compact Inline Timestamp & Read Ticks */}
-                            <div className="flex flex-wrap items-end justify-end gap-x-2.5 gap-y-0.5">
+                            <div className="flex flex-wrap items-end justify-end gap-x-2 gap-y-0.5">
                               {msg.text && (
                                 <p
-                                  className={`text-[14.5px] leading-[1.38] whitespace-pre-wrap break-words flex-1 min-w-0 ${
+                                  className={`text-[14.5px] leading-[1.38] whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-w-full mr-auto ${
                                     msg.deleted
                                       ? 'italic text-[#667781] dark:text-[#8696A0] text-[13px]'
                                       : ''
@@ -1772,7 +1873,7 @@ export function MessagesView({
                                 </p>
                               )}
 
-                              <span className="inline-flex items-center gap-1 text-[10px] leading-none text-[#667781] dark:text-white/60 shrink-0 ml-auto pt-1 select-none tabular-nums">
+                              <span className="inline-flex items-center gap-1 text-[10px] leading-none text-[#667781] dark:text-white/60 shrink-0 ml-auto pt-0.5 select-none tabular-nums">
                                 {isPinned && <Pin className="w-2.5 h-2.5" />}
                                 {msg.editedAt && !msg.deleted && <span>edited</span>}
                                 {copiedMsgId === msg.id && (
@@ -1822,12 +1923,12 @@ export function MessagesView({
               <div ref={bottomRef} />
             </div>
 
-            {/* Fixed-Bottom Premium Message Composer */}
-            <footer className="shrink-0 pb-safe bg-[#F0F2F5] dark:bg-[#0B141A] px-2 sm:px-3 py-2 relative z-20">
+            {/* 3. Fixed-Bottom Responsive Message Composer (Zero Clipping down to 320px) */}
+            <footer className="shrink-0 w-full max-w-full overflow-x-hidden pb-safe bg-[#F0F2F5] dark:bg-[#0B141A] px-2 sm:px-3 py-2 relative z-20">
               {error && (
                 <div className="mb-2 px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-600 dark:text-rose-300 text-xs flex items-center justify-between gap-2">
-                  <span>{error}</span>
-                  <button type="button" onClick={() => setError('')}>
+                  <span className="min-w-0 break-words">{error}</span>
+                  <button type="button" onClick={() => setError('')} className="shrink-0">
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -1848,7 +1949,7 @@ export function MessagesView({
                     type="button"
                     onClick={() => setReplyTarget(null)}
                     aria-label="Cancel reply"
-                    className="p-1 text-[#667781] dark:text-[#8696A0] hover:text-[#111B21] dark:hover:text-white"
+                    className="p-1 shrink-0 text-[#667781] dark:text-[#8696A0] hover:text-[#111B21] dark:hover:text-white"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1875,7 +1976,7 @@ export function MessagesView({
                         className="w-14 h-11 rounded-lg bg-black object-cover shrink-0"
                       />
                     ) : mediaType === 'audio' ? (
-                      <audio src={mediaUrl} controls className="h-8 max-w-[220px]" />
+                      <audio src={mediaUrl} controls className="h-8 max-w-[200px]" />
                     ) : (
                       <FileText className="w-5 h-5 text-[#00A884] shrink-0" />
                     )}
@@ -1894,7 +1995,7 @@ export function MessagesView({
                         setMediaName('');
                       }}
                       aria-label="Remove attachment"
-                      className="p-1 text-[#667781] dark:text-[#8696A0] hover:text-rose-500"
+                      className="p-1 shrink-0 text-[#667781] dark:text-[#8696A0] hover:text-rose-500"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -1904,7 +2005,7 @@ export function MessagesView({
 
               {/* Compact Quick Emoji Popover */}
               {emojiPickerOpen && (
-                <div className="mb-2 px-2.5 py-2 rounded-2xl bg-white dark:bg-[#233138] border border-black/10 dark:border-white/10 shadow-lg flex items-center gap-1 overflow-x-auto">
+                <div className="mb-2 px-2 py-1.5 rounded-2xl bg-white dark:bg-[#233138] border border-black/10 dark:border-white/10 shadow-lg flex items-center gap-0.5 overflow-x-auto no-scrollbar">
                   {QUICK_EMOJIS.map((em) => (
                     <button
                       key={em}
@@ -1982,12 +2083,14 @@ export function MessagesView({
 
               {/* Voice Recording Bar OR Compact Pill Composer */}
               {recording ? (
-                <div className="flex items-center gap-2">
-                  <div className="flex-1 h-11 px-4 rounded-full bg-white dark:bg-[#2A3942] flex items-center justify-between gap-3 shadow-xs">
-                    <div className="flex items-center gap-2.5 text-sm font-medium text-rose-600 dark:text-rose-400">
-                      <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
-                      <span className="font-mono tabular-nums">{formatRecordTimer(recordSeconds)}</span>
-                      <span className="text-xs text-[#667781] dark:text-[#8696A0]">
+                <div className="flex items-center gap-1.5 sm:gap-2 w-full min-w-0">
+                  <div className="flex-1 min-w-0 h-11 px-3 sm:px-4 rounded-full bg-white dark:bg-[#2A3942] flex items-center justify-between gap-2 shadow-xs">
+                    <div className="flex items-center gap-2 min-w-0 text-sm font-medium text-rose-600 dark:text-rose-400">
+                      <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                      <span className="font-mono tabular-nums shrink-0">
+                        {formatRecordTimer(recordSeconds)}
+                      </span>
+                      <span className="text-xs text-[#667781] dark:text-[#8696A0] truncate">
                         Recording voice...
                       </span>
                     </div>
@@ -1995,7 +2098,7 @@ export function MessagesView({
                       type="button"
                       onClick={cancelVoiceRecording}
                       aria-label="Discard voice recording"
-                      className="p-1.5 text-[#667781] dark:text-[#8696A0] hover:text-rose-500 transition-colors"
+                      className="p-1.5 shrink-0 text-[#667781] dark:text-[#8696A0] hover:text-rose-500 transition-colors"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -2013,9 +2116,9 @@ export function MessagesView({
               ) : (
                 <form
                   onSubmit={handleSendMessage}
-                  className="flex items-end gap-2"
+                  className="flex items-end gap-1.5 sm:gap-2 w-full min-w-0"
                 >
-                  <div className="flex-1 min-w-0 bg-white dark:bg-[#2A3942] rounded-[24px] px-1.5 py-1 flex items-end gap-0.5 shadow-xs">
+                  <div className="flex-1 min-w-0 w-0 bg-white dark:bg-[#2A3942] rounded-[24px] px-1 sm:px-1.5 py-1 flex items-end gap-0.5 shadow-xs overflow-hidden">
                     <button
                       type="button"
                       onClick={() => {
@@ -2023,13 +2126,13 @@ export function MessagesView({
                         setAttachMenuOpen(false);
                       }}
                       aria-label="Emoji"
-                      className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                      className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                         emojiPickerOpen
                           ? 'text-[#00A884]'
                           : 'text-[#54656F] dark:text-[#8696A0] hover:text-[#111B21] dark:hover:text-[#E9EDEF]'
                       }`}
                     >
-                      <Smile className="w-5 h-5" />
+                      <Smile className="w-[19px] h-[19px] sm:w-5 sm:h-5" />
                     </button>
 
                     <textarea
@@ -2050,7 +2153,7 @@ export function MessagesView({
                         }
                       }}
                       placeholder="Message"
-                      className="flex-1 min-w-0 bg-transparent py-2 px-1 text-[15px] leading-[1.35] text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none resize-none max-h-[120px]"
+                      className="w-0 flex-1 min-w-0 bg-transparent py-1.5 sm:py-2 px-1 text-[15px] leading-[1.35] text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none resize-none max-h-[112px]"
                     />
 
                     <button
@@ -2060,13 +2163,13 @@ export function MessagesView({
                         setEmojiPickerOpen(false);
                       }}
                       aria-label="Attach file"
-                      className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                      className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                         attachMenuOpen
                           ? 'text-[#00A884]'
                           : 'text-[#54656F] dark:text-[#8696A0] hover:text-[#111B21] dark:hover:text-[#E9EDEF]'
                       }`}
                     >
-                      <Paperclip className="w-5 h-5" />
+                      <Paperclip className="w-[19px] h-[19px] sm:w-5 sm:h-5" />
                     </button>
 
                     {!hasComposerContent && (
@@ -2078,14 +2181,14 @@ export function MessagesView({
                           setCameraOpen(true);
                         }}
                         aria-label="Open camera"
-                        className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-[#54656F] dark:text-[#8696A0] hover:text-[#111B21] dark:hover:text-[#E9EDEF] transition-colors"
+                        className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center shrink-0 text-[#54656F] dark:text-[#8696A0] hover:text-[#111B21] dark:hover:text-[#E9EDEF] transition-colors"
                       >
-                        <Camera className="w-5 h-5" />
+                        <Camera className="w-[19px] h-[19px] sm:w-5 sm:h-5" />
                       </button>
                     )}
                   </div>
 
-                  {/* Smart Send / Mic Primary Action Button */}
+                  {/* Smart Send / Mic Primary Action Button (Guaranteed visible at 320px+) */}
                   <button
                     type="submit"
                     disabled={sending || uploadingMedia}

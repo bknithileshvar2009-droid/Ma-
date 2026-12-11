@@ -103,7 +103,7 @@ export function ChatAppShell({
   };
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col md:flex-row bg-[#F0F2F5] dark:bg-[#0B141A] text-[#111B21] dark:text-[#E9EDEF] overflow-hidden relative">
+    <div className="h-[100dvh] w-full max-w-full flex flex-col md:flex-row bg-[#F0F2F5] dark:bg-[#0B141A] text-[#111B21] dark:text-[#E9EDEF] overflow-hidden relative">
       {/* Desktop Left Navigation Rail (WhatsApp Web style — zero website header clutter) */}
       <aside
         aria-label="Primary Navigation"

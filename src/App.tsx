@@ -654,7 +654,7 @@ function Ma2App() {
               className={
                 activeTab === 'connect'
                   ? liveCallId !== null
-                    ? 'fixed inset-0 md:left-[64px] z-50 overflow-y-auto bg-[#0B141A]'
+                    ? 'fixed inset-0 md:left-[64px] z-50 overflow-hidden bg-[#0B141A]'
                     : 'fixed inset-x-0 top-14 bottom-16 md:top-0 md:bottom-0 md:left-[64px] z-20 overflow-y-auto px-3 sm:px-6 py-4 bg-[#F0F2F5] dark:bg-[#0B141A]'
                   : 'contents'
               }

@@ -2456,7 +2456,7 @@ export function ConnectView({
       {isFloatingPip && activeCall && (
         <aside
           aria-label="Floating Picture-in-Picture Call"
-          className={`fixed ${pipPositionClass} z-50 w-72 sm:w-80 rounded-2xl overflow-hidden border border-blue-500/45 bg-slate-950/95 backdrop-blur-xl shadow-[0_18px_48px_rgba(2,6,23,0.75)] text-white`}
+          className={`fixed ${pipPositionClass} z-50 w-72 sm:w-80 max-w-[calc(100vw-24px)] rounded-2xl overflow-hidden border border-blue-500/45 bg-slate-950/95 backdrop-blur-xl shadow-[0_18px_48px_rgba(2,6,23,0.75)] text-white`}
         >
           <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between gap-2 bg-white/[0.03]">
             <div className="flex items-center gap-2 min-w-0">

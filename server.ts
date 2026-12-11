@@ -366,13 +366,14 @@ async function startServer() {
 
   app.get('/manifest.json', (_req: Request, res: Response) => {
     res.setHeader('Content-Type', 'application/manifest+json');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({
       id: '/',
       name: 'MA²',
       short_name: 'MA²',
-      description: 'MA² (MA Squared) — Only Us. Our Own World.',
-      theme_color: '#05070D',
-      background_color: '#05070D',
+      description: 'MA² — Fast Messaging, HD Voice & Video Calling',
+      theme_color: '#111B21',
+      background_color: '#0B141A',
       display: 'standalone',
       orientation: 'portrait-primary',
       start_url: '/',
@@ -1079,8 +1080,23 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('registerSW.js') ||
+            filePath.endsWith('manifest.webmanifest') ||
+            filePath.endsWith('manifest.json')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      }),
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
