@@ -101,7 +101,7 @@ export function AuthGate({
     (raw: string, uid: string) => {
       let clean = normalizeUsername(raw);
       if (clean.length < 3) {
-        clean = `nova_${clean}${uid.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6)}`;
+        clean = `ma2_${clean}${uid.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6)}`;
       }
       return clean.slice(0, 24);
     },
@@ -233,7 +233,7 @@ export function AuthGate({
         // ignore storage errors
       }
       await sendEmailVerification(cred.user);
-      setNotice('Verification link sent! Open your inbox to verify your email and enter NOVA CHAT.');
+      setNotice('Verification link sent! Open your inbox to verify your email and enter MA².');
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/email-already-in-use') {
@@ -531,7 +531,7 @@ export function AuthGate({
           draft.displayName ||
           firebaseUser.displayName ||
           firebaseUser.email?.split('@')[0] ||
-          'NOVA Member';
+          'MA2 Member';
         const fallbackUsername =
           draft.username ||
           firebaseUser.email?.split('@')[0] ||
@@ -551,7 +551,7 @@ export function AuthGate({
           console.error('Auto profile setup fell back to manual form:', err);
           if (isPermissionDenied(err)) {
             setError(
-              'Could not complete automatic setup due to permissions. Tap Enter NOVA CHAT below to retry.',
+              'Could not complete automatic setup due to permissions. Tap Enter MA² below to retry.',
             );
           } else {
             setError(err instanceof Error ? err.message : 'Finish setting up your profile below.');
@@ -614,10 +614,10 @@ export function AuthGate({
 
   if (authLoading || profileLoading || autoProvisioning) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center p-6 gap-4 bg-[#F4F7FC] dark:bg-[#060913]">
-        <BrandMark size="md" variant="lockup" animated3d />
+      <div className="min-h-screen flex flex-col items-center justify-center p-6 gap-4">
+        <BrandMark size="md" animated3d />
         <p className="text-xs font-medium tracking-wide text-slate-500 dark:text-slate-400">
-          {autoProvisioning ? 'Signing you into NOVA CHAT...' : 'Opening NOVA CHAT...'}
+          {autoProvisioning ? 'Signing you into MA²...' : 'Opening MA²...'}
         </p>
       </div>
     );
@@ -626,8 +626,8 @@ export function AuthGate({
   // Maintenance mode gate
   if (maintenanceBlocked) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-[#F4F7FC] dark:bg-[#060913]">
-        <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-white/10 bg-white/90 dark:bg-[#0D1324]/90 backdrop-blur-xl p-8 text-center space-y-5 shadow-2xl">
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-white/10 bg-white/90 dark:bg-[#0D1322]/90 backdrop-blur-xl p-8 text-center space-y-5 shadow-2xl">
           <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto text-amber-600 dark:text-amber-400">
             <Wrench className="w-6 h-6" />
           </div>
@@ -636,7 +636,7 @@ export function AuthGate({
               Scheduled Maintenance
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              NOVA CHAT is undergoing a brief update and will be back shortly.
+              MA² is undergoing a brief update and will be back shortly.
             </p>
           </div>
           <button
@@ -838,9 +838,9 @@ export function AuthGate({
             <button
               type="submit"
               disabled={busy || uploadingAvatar}
-              className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:brightness-110 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all shadow-lg shadow-blue-600/25"
+              className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-lg shadow-blue-600/20"
             >
-              <span>{busy ? 'Creating Account...' : 'Enter NOVA CHAT'}</span>
+              <span>{busy ? 'Creating Account...' : 'Enter MA²'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
@@ -880,14 +880,15 @@ export function AuthGate({
 
   // Case 4: Public Landing & Direct Auth
   return (
-    <div className="min-h-screen flex flex-col bg-[#F4F7FC] dark:bg-[#060913] relative overflow-x-hidden">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_15%_15%,rgba(59,130,246,0.14),transparent_42%),radial-gradient(circle_at_85%_80%,rgba(124,58,237,0.16),transparent_45%)]"
-      />
+    <div className="min-h-screen flex flex-col">
       {/* Minimal Top Utility Bar */}
-      <header className="relative z-10 w-full max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between">
-        <BrandMark size="xs" showWordmark animated3d />
+      <header className="w-full max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between">
+        <div className="flex items-center gap-2.5">
+          <BrandMark size="xs" animated3d />
+          <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white">
+            MA²
+          </span>
+        </div>
         <div className="flex items-center gap-2">
           <PWAInstallButton compact />
           <button
@@ -906,31 +907,28 @@ export function AuthGate({
       </header>
 
       {/* Main Split Content */}
-      <main className="relative z-10 flex-1 flex items-center justify-center px-5 sm:px-8 py-8">
+      <main className="flex-1 flex items-center justify-center px-5 sm:px-8 py-8">
         <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
           {/* Editorial Left Column */}
           <div className="lg:col-span-6 space-y-6 text-center lg:text-left">
-            <div className="flex justify-center lg:justify-start">
-              <BrandMark size="lg" variant="lockup" animated3d />
-            </div>
             <div className="space-y-3">
-              <p className="text-xs font-mono uppercase tracking-[0.2em] text-blue-600 dark:text-sky-400">
-                NOVA CHAT · Private Messaging Platform
+              <p className="text-xs font-mono uppercase tracking-[0.2em] text-blue-600 dark:text-blue-400">
+                Open Messaging Platform
               </p>
               <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-white leading-[1.08]">
-                Direct chat, HD calls &amp; stories — effortlessly fast.
+                Direct chat, voice &amp; video — built for speed.
               </h1>
               <p className="text-base text-slate-600 dark:text-slate-400 max-w-md mx-auto lg:mx-0 leading-relaxed">
-                Message friends, share 24-hour stories, join NOVA Rooms, and connect with live
-                WebRTC voice and video calls from any installed device.
+                Create your account in seconds with no invite code required. Message friends, share
+                status updates, and call in real time from any device.
               </p>
             </div>
 
             <div className="grid grid-cols-3 gap-4 pt-4 border-t border-slate-200 dark:border-white/10 max-w-md mx-auto lg:mx-0 text-left">
               <div>
-                <p className="text-sm font-semibold text-slate-900 dark:text-white">Installable PWA</p>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">Instant</p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Direct browser install
+                  Direct public signup
                 </p>
               </div>
               <div>
@@ -940,9 +938,9 @@ export function AuthGate({
                 </p>
               </div>
               <div>
-                <p className="text-sm font-semibold text-slate-900 dark:text-white">Web Push</p>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">Mobile PWA</p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Instant message alerts
+                  Clean app feel anywhere
                 </p>
               </div>
             </div>
@@ -950,7 +948,7 @@ export function AuthGate({
 
           {/* Auth Card */}
           <div className="lg:col-span-6 w-full max-w-md mx-auto">
-            <div className="rounded-3xl border border-slate-200/90 dark:border-white/10 bg-white/95 dark:bg-[#0D1324]/95 backdrop-blur-xl p-6 sm:p-8 shadow-2xl shadow-slate-900/10 dark:shadow-black/60 space-y-5">
+            <div className="rounded-3xl border border-slate-200/90 dark:border-white/10 bg-white/95 dark:bg-[#0D1322]/95 backdrop-blur-xl p-6 sm:p-8 shadow-2xl shadow-slate-900/10 dark:shadow-black/50 space-y-5">
               {/* Primary 1-Tap Google Sign-In */}
               <button
                 type="button"

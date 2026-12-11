@@ -425,7 +425,7 @@ export function WorkspaceView({
       <aside className="lg:col-span-4 ma2-glass rounded-3xl p-5 space-y-4 h-fit">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-            NOVA Notes &amp; Workspaces ({workspaces.length})
+            MA² Workspaces ({workspaces.length})
           </h2>
           <button
             type="button"

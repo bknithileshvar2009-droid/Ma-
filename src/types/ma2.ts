@@ -19,7 +19,6 @@ export type NavSection =
   | 'feed'
   | 'stories'
   | 'messages'
-  | 'e2ee'
   | 'connect'
   | 'workspace'
   | 'rooms'

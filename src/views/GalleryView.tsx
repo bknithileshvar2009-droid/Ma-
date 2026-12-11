@@ -343,7 +343,7 @@ export function GalleryView({
               Private Media Gallery
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Share photos and short clips exclusively with NOVA CHAT friends.
+              Share photos and short clips exclusively with approved MA² friends.
             </p>
           </div>
 
@@ -379,7 +379,7 @@ export function GalleryView({
           open={cameraOpen}
           onClose={() => setCameraOpen(false)}
           onCapture={applyCapturedFile}
-          title="NOVA Gallery Live Camera"
+          title="MA² Gallery Live Camera"
         />
 
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-black/40 border border-slate-300/60 dark:border-white/10 w-fit">

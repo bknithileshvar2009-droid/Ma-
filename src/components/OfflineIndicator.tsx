@@ -25,7 +25,7 @@ export function OfflineIndicator() {
       className="fixed bottom-20 lg:bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-semibold shadow-lg flex items-center gap-2 whitespace-nowrap"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>Offline — NOVA CHAT is showing cached app shell</span>
+      <span>You are offline — showing cached public app shell</span>
     </div>
   );
 }

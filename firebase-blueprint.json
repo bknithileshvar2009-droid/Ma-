@@ -828,45 +828,6 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["creatorUid", "creatorName", "title", "category", "completed", "supporterUids", "targetDate", "createdAt", "updatedAt"]
-    },
-    "E2eeUser": {
-      "title": "E2eeUser",
-      "description": "End-to-end encrypted chat directory profile storing ECDH P-256 public key JWK and optional passphrase-encrypted private key backup.",
-      "type": "object",
-      "properties": {
-        "displayName": { "type": "string", "maxLength": 120 },
-        "email": { "type": "string", "maxLength": 200 },
-        "photoURL": { "type": "string", "maxLength": 2048 },
-        "publicKey": { "type": "object" },
-        "encryptedPrivateKey": { "type": "string", "maxLength": 4096 },
-        "backupSalt": { "type": "string", "maxLength": 256 },
-        "backupIv": { "type": "string", "maxLength": 256 },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      }
-    },
-    "E2eeChat": {
-      "title": "E2eeChat",
-      "description": "Deterministic 1-on-1 end-to-end encrypted chat thread between exactly two participants.",
-      "type": "object",
-      "properties": {
-        "participants": { "type": "array" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" },
-        "lastMessageAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["participants"]
-    },
-    "E2eeMessage": {
-      "title": "E2eeMessage",
-      "description": "Immutable AES-256-GCM ciphertext message payload inside a 1-on-1 E2EE chat.",
-      "type": "object",
-      "properties": {
-        "senderId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "ciphertext": { "type": "string", "minLength": 1, "maxLength": 16384 },
-        "iv": { "type": "string", "minLength": 1, "maxLength": 256 },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["senderId", "ciphertext", "iv", "createdAt"]
     }
   },
   "firestore": {
@@ -917,9 +878,6 @@
     "/memory_pins/{pinId}": { "schema": { "$ref": "#/entities/MemoryPin" }, "description": "Voluntary location memory pins." },
     "/appreciations/{itemId}": { "schema": { "$ref": "#/entities/AppreciationNote" }, "description": "Member appreciation wall." },
     "/suggestions/{itemId}": { "schema": { "$ref": "#/entities/SuggestionItem" }, "description": "Optional-anonymous circle suggestion box." },
-    "/bucket_list/{itemId}": { "schema": { "$ref": "#/entities/BucketListItem" }, "description": "Shared bucket list & group goals." },
-    "/users/{userId}": { "schema": { "$ref": "#/entities/E2eeUser" }, "description": "E2EE user public key directory and encrypted cloud key backup." },
-    "/chats/{chatId}": { "schema": { "$ref": "#/entities/E2eeChat" }, "description": "Deterministic 1-on-1 end-to-end encrypted chat metadata." },
-    "/chats/{chatId}/messages/{messageId}": { "schema": { "$ref": "#/entities/E2eeMessage" }, "description": "Immutable AES-256-GCM encrypted chat messages." }
+    "/bucket_list/{itemId}": { "schema": { "$ref": "#/entities/BucketListItem" }, "description": "Shared bucket list & group goals." }
   }
 }

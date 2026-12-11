@@ -1,7 +1,7 @@
-import { createRoot } from 'react-dom/client';
-import { registerSW } from 'virtual:pwa-register';
+import {createRoot} from 'react-dom/client';
+import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
-import { initPWAInstallTracking } from './hooks/usePWAInstall';
+import {initPWAInstallTracking} from './hooks/usePWAInstall';
 import './index.css';
 
 initPWAInstallTracking();
@@ -18,13 +18,7 @@ if ('serviceWorker' in navigator) {
     const updateSW = registerSW({
       immediate: true,
       onNeedRefresh() {
-        window.dispatchEvent(
-          new CustomEvent('novachat-sw-update', {
-            detail: {
-              applyUpdate: () => updateSW(true),
-            },
-          }),
-        );
+        void updateSW(true);
       },
       onRegisteredSW(_swUrl, registration) {
         if (!registration) return;
@@ -43,14 +37,14 @@ if ('serviceWorker' in navigator) {
   } else {
     void navigator.serviceWorker
       .getRegistrations()
-      .then((registrations) =>
-        Promise.all(
-          registrations
-            .filter((reg) => !reg.active?.scriptURL.includes('push-sw.js'))
-            .map((reg) => reg.unregister()),
-        ),
-      )
+      .then((registrations) => Promise.all(registrations.map((reg) => reg.unregister())))
       .catch(() => {});
+    if ('caches' in window) {
+      void caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .catch(() => {});
+    }
   }
 }
 

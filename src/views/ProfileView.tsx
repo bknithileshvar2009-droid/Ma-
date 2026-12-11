@@ -48,7 +48,6 @@ export function ProfileView({ profile, friends }: ProfileViewProps) {
   const [coverUrl, setCoverUrl] = useState(profile.coverUrl || '');
   const [visibility, setVisibility] = useState<ProfileVisibility>(profile.profileVisibility);
 
-  const [birthday, setBirthday] = useState(profile.birthday || '');
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
@@ -64,7 +63,7 @@ export function ProfileView({ profile, friends }: ProfileViewProps) {
     setCoverUrl(profile.coverUrl || '');
   }, [profile.coverUrl]);
 
-  const novaId = `NOVA-${profile.uid.slice(0, 8).toUpperCase()}`;
+  const ma2Id = `MA2-${profile.uid.slice(0, 8).toUpperCase()}`;
 
   const uploadAvatarFile = async (file: File) => {
     setUploadingMedia(true);
@@ -145,7 +144,6 @@ export function ProfileView({ profile, friends }: ProfileViewProps) {
         displayName: displayName.trim().slice(0, 64),
         bio: bio.trim().slice(0, 300),
         customBadge: customBadge.trim().slice(0, 40),
-        birthday: birthday.trim().slice(0, 16),
         avatarUrl,
         coverUrl,
         profileVisibility: visibility,
@@ -246,14 +244,14 @@ export function ProfileView({ profile, friends }: ProfileViewProps) {
                 <button
                   type="button"
                   onClick={() => {
-                    void navigator.clipboard.writeText(`${novaId} (@${profile.username})`);
+                    void navigator.clipboard.writeText(ma2Id);
                     setCopiedId(true);
                     setTimeout(() => setCopiedId(false), 1500);
                   }}
                   className="inline-flex items-center gap-1 text-xs font-mono text-slate-600 dark:text-slate-300 hover:text-blue-500"
-                  title="Copy NOVA CHAT ID"
+                  title="Copy MA² ID"
                 >
-                  <span>{novaId}</span>
+                  <span>{ma2Id}</span>
                   {copiedId ? (
                     <Check className="w-3 h-3 text-emerald-500" />
                   ) : (
@@ -362,18 +360,6 @@ export function ProfileView({ profile, friends }: ProfileViewProps) {
             onChange={(e) => setBio(e.target.value)}
             placeholder="Write a short bio..."
             className="w-full px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500 resize-none"
-          />
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-            Birthday (optional — for NOVA Birthdays)
-          </label>
-          <input
-            type="date"
-            value={birthday}
-            onChange={(e) => setBirthday(e.target.value)}
-            className="w-full sm:w-64 px-3.5 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
           />
         </div>
 

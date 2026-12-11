@@ -63,6 +63,7 @@ export function PWAInstallButton({
 
   return (
     <>
+      {/* Installed state: hide install button automatically (or show badge only in status dashboard) */}
       {isInstalled ? (
         showInstalledStatus ? (
           <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
@@ -74,8 +75,8 @@ export function PWAInstallButton({
         <button
           type="button"
           onClick={handleClick}
-          title={isIOS ? 'Add NOVA CHAT to Home Screen' : 'Install NOVA CHAT'}
-          aria-label={isIOS ? 'Add NOVA CHAT to Home Screen' : 'Install NOVA CHAT'}
+          title={isIOS ? 'Add MA² to Home Screen' : 'INSTALL MA²'}
+          aria-label={isIOS ? 'Add MA² to Home Screen' : 'INSTALL MA²'}
           className={`group relative inline-flex items-center justify-center gap-2 rounded-xl font-display font-semibold tracking-wide transition-all whitespace-nowrap shrink-0 ma2-install-3d ${
             iconOnly
               ? 'w-10 h-10 p-0'
@@ -86,22 +87,17 @@ export function PWAInstallButton({
                   : 'px-4 py-2 text-xs'
           }`}
         >
-          <img
-            src="/novachat-icon.png"
-            alt=""
-            aria-hidden="true"
-            className="w-5 h-5 rounded-md object-cover border border-white/25 shrink-0"
-          />
+          <BrandMark size="xs" glow={false} className="!w-5 !h-5 border-white/30" />
           {!iconOnly && (
             <span className="flex items-center gap-1.5">
-              <span>{isIOS ? 'Add to Home' : 'Install NOVA CHAT'}</span>
+              <span>{isIOS ? 'ADD TO HOME' : 'INSTALL MA²'}</span>
               {canInstallNative && <Download className="w-3.5 h-3.5 shrink-0" />}
             </span>
           )}
         </button>
       )}
 
-      {/* Installation Success Modal */}
+      {/* Professional Installation Success Screen (only after confirmed app installation) */}
       {justInstalled && (
         <div
           className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
@@ -113,8 +109,8 @@ export function PWAInstallButton({
           >
             <div className="flex justify-center">
               <div className="relative">
-                <BrandMark size="lg" animated3d />
-                <span className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center border-2 border-[#060913] shadow-lg">
+                <BrandMark size="lg" animated3d className="ma2-float" />
+                <span className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center border-2 border-[#05070D] shadow-lg">
                   <CheckCircle2 className="w-4 h-4" />
                 </span>
               </div>
@@ -125,11 +121,11 @@ export function PWAInstallButton({
                 Standalone App Ready · v{appVersion}
               </p>
               <h3 className="font-display text-2xl font-bold ma2-metallic-text">
-                NOVA CHAT Installed
+                MA² Installed Successfully
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                NOVA CHAT is now installed on your home screen with standalone full-screen launch,
-                offline shell caching, and real Web Push alerts.
+                MA² is now on your device home screen with full-screen standalone launch, offline
+                shell caching, and secure session persistence.
               </p>
             </div>
 
@@ -137,19 +133,19 @@ export function PWAInstallButton({
               <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white/50 dark:bg-white/[0.03] p-3">
                 <ShieldCheck className="w-4 h-4 text-blue-500 mb-1" />
                 <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Standalone Window
+                  Native Window
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Launches cleanly without browser chrome.
+                  Launches cleanly without browser bars.
                 </p>
               </div>
               <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white/50 dark:bg-white/[0.03] p-3">
                 <BellRing className="w-4 h-4 text-violet-500 mb-1" />
                 <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Web Push Ready
+                  Push Ready
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Configure live alerts anytime in Settings.
+                  Manage live alerts anytime in Settings.
                 </p>
               </div>
             </div>
@@ -157,15 +153,15 @@ export function PWAInstallButton({
             <button
               type="button"
               onClick={dismissSuccessScreen}
-              className="w-full py-2.5 px-5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:brightness-110 text-white text-sm font-semibold shadow-lg transition-all"
+              className="w-full py-2.5 px-5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white text-sm font-semibold shadow-lg transition-all"
             >
-              Continue Inside NOVA CHAT
+              Continue Inside MA²
             </button>
           </div>
         </div>
       )}
 
-      {/* Guided Browser Installation Modal */}
+      {/* Guided Install Modal (iOS Share -> Add to Home Screen, Iframe, or Browser Fallback) */}
       {guideOpen && !isInstalled && (
         <div
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
@@ -180,10 +176,10 @@ export function PWAInstallButton({
                 <BrandMark size="sm" animated3d />
                 <div>
                   <h3 className="font-display text-base font-semibold">
-                    {isIOS ? 'Install NOVA CHAT on iPhone / iPad' : 'Install NOVA CHAT'}
+                    {isIOS ? 'Install MA² on iPhone / iPad' : 'Install MA²'}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Direct install without Play Store · v{appVersion}
+                    Standalone mobile app experience · v{appVersion}
                   </p>
                 </div>
               </div>
@@ -200,8 +196,8 @@ export function PWAInstallButton({
             {isInIframe ? (
               <div className="space-y-3">
                 <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
-                  You are viewing NOVA CHAT inside an embedded preview frame. Open this URL in its
-                  own Chrome or Safari tab to trigger direct home-screen installation.
+                  You are viewing MA² inside an embedded preview frame. Open this URL in its own
+                  Chrome or Safari tab to trigger home-screen installation.
                 </div>
                 <div className="flex items-center gap-2">
                   <input
@@ -224,7 +220,7 @@ export function PWAInstallButton({
                   href={typeof window !== 'undefined' ? window.location.href : '/'}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:brightness-110 text-white text-xs font-semibold flex items-center justify-center gap-2"
+                  className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-2"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   Open Standalone Tab
@@ -233,8 +229,8 @@ export function PWAInstallButton({
             ) : isIOS ? (
               <div className="space-y-3">
                 <div className="rounded-xl border border-blue-500/30 bg-blue-600/10 p-3 text-xs text-blue-800 dark:text-blue-200 leading-relaxed">
-                  iPhone and iPad install NOVA CHAT directly via Safari&apos;s Share menu — no App
-                  Store needed.
+                  Apple iOS installs web apps manually through Safari&apos;s Share sheet — no App
+                  Store download needed.
                 </div>
                 <ol className="space-y-2.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                   <li className="flex items-start gap-2.5">
@@ -243,7 +239,7 @@ export function PWAInstallButton({
                     </span>
                     <span>
                       Tap the <Share className="inline w-3.5 h-3.5 mx-0.5 text-blue-500" />{' '}
-                      <strong>Share</strong> icon in Safari.
+                      <strong>Share</strong> icon in Safari&apos;s bottom or top toolbar.
                     </span>
                   </li>
                   <li className="flex items-start gap-2.5">
@@ -251,7 +247,7 @@ export function PWAInstallButton({
                       2
                     </span>
                     <span>
-                      Scroll down and choose <strong>Add to Home Screen</strong>.
+                      Scroll down and tap <strong>Add to Home Screen</strong>.
                     </span>
                   </li>
                   <li className="flex items-start gap-2.5">
@@ -259,8 +255,8 @@ export function PWAInstallButton({
                       3
                     </span>
                     <span>
-                      Tap <strong>Add</strong>, then launch NOVA CHAT from your Home Screen for
-                      standalone mode and iOS 16.4+ Web Push support.
+                      Tap <strong>Add</strong>, then open MA² from your iPhone Home Screen for
+                      full-screen mode and iOS 16.4+ Web Push notifications.
                     </span>
                   </li>
                 </ol>
@@ -270,14 +266,14 @@ export function PWAInstallButton({
                 <li className="flex items-start gap-2">
                   <span className="font-mono font-bold text-blue-600 dark:text-blue-400">1.</span>
                   <span>
-                    In Safari&apos;s menu bar, select <strong>File</strong> →{' '}
+                    In Safari&apos;s menu bar, choose <strong>File</strong> →{' '}
                     <strong>Add to Dock…</strong>
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="font-mono font-bold text-blue-600 dark:text-blue-400">2.</span>
                   <span>
-                    Click <strong>Add</strong> to open NOVA CHAT as a standalone app.
+                    Click <strong>Add</strong> to launch MA² as a standalone desktop app.
                   </span>
                 </li>
               </ol>
@@ -287,8 +283,8 @@ export function PWAInstallButton({
                   <Sparkles className="w-4 h-4 text-violet-500 shrink-0 mt-0.5" />
                   <span>
                     {isAndroid
-                      ? 'Install NOVA CHAT directly on Android without Google Play Store:'
-                      : 'Install NOVA CHAT directly onto your device using your browser menu:'}
+                      ? 'If Chrome has not shown the automatic install banner yet, install MA² directly from Chrome’s menu:'
+                      : 'Install MA² directly onto your device using your browser menu:'}
                   </span>
                 </div>
                 <ol className="space-y-2.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
@@ -297,15 +293,15 @@ export function PWAInstallButton({
                     <span>
                       {isAndroid ? (
                         <>
-                          Tap the <MoreVertical className="inline w-3.5 h-3.5" /> menu in Chrome and
-                          select <strong>Install app</strong> or <strong>Add to Home screen</strong>.
+                          Tap the <MoreVertical className="inline w-3.5 h-3.5" /> browser menu in
+                          Chrome and select <strong>Install app</strong> or{' '}
+                          <strong>Add to Home screen</strong>.
                         </>
                       ) : (
                         <>
                           Click the <MonitorDown className="inline w-3.5 h-3.5 text-blue-500" />{' '}
-                          Install icon in the address bar, or open{' '}
-                          <MoreVertical className="inline w-3.5 h-3.5" /> →{' '}
-                          <strong>Install NOVA CHAT</strong>.
+                          Install icon in the address bar, or open <MoreVertical className="inline w-3.5 h-3.5" />{' '}
+                          → <strong>Install MA²</strong>.
                         </>
                       )}
                     </span>
@@ -313,7 +309,7 @@ export function PWAInstallButton({
                   <li className="flex items-start gap-2">
                     <span className="font-mono font-bold text-blue-600 dark:text-blue-400">2.</span>
                     <span>
-                      Confirm installation to launch NOVA CHAT full-screen from your{' '}
+                      Confirm installation to launch MA² full-screen from your{' '}
                       <Smartphone className="inline w-3.5 h-3.5 mx-0.5 text-blue-500" /> home
                       screen.
                     </span>
