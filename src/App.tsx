@@ -92,13 +92,16 @@ function Ma2App() {
   // 1. Auth readiness gate
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthLoading(false);
-      if (!user) {
+      if (user && user.emailVerified) {
+        setProfileLoading(true);
+      } else {
         setProfile(null);
+        setProfileLoading(false);
         setHasAdminDoc(false);
         seenNotifIdsRef.current = null;
       }
+      setFirebaseUser(user);
+      setAuthLoading(false);
     });
     return unsub;
   }, []);

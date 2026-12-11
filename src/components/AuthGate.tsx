@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   User,
   createUserWithEmailAndPassword,
@@ -86,12 +86,33 @@ export function AuthGate({
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
   const [busy, setBusy] = useState(false);
+  const [autoProvisioning, setAutoProvisioning] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [suggestSignup, setSuggestSignup] = useState(false);
+  const autoTriedUidRef = useRef<string | null>(null);
+
+  const normalizeUsername = useCallback(
+    (val: string) => val.trim().toLowerCase().replace(/[^a-z0-9_]/g, ''),
+    [],
+  );
+
+  const deriveSafeUsername = useCallback(
+    (raw: string, uid: string) => {
+      let clean = normalizeUsername(raw);
+      if (clean.length < 3) {
+        clean = `ma2_${clean}${uid.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6)}`;
+      }
+      return clean.slice(0, 24);
+    },
+    [normalizeUsername],
+  );
 
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!firebaseUser) {
+      autoTriedUidRef.current = null;
+      return;
+    }
     let draft: { username?: string; displayName?: string } = {};
     try {
       const raw = sessionStorage.getItem(`${DRAFT_KEY_PREFIX}${firebaseUser.uid}`);
@@ -111,26 +132,21 @@ export function AuthGate({
     }
     if (!username) {
       if (draft.username) {
-        setUsername(draft.username);
+        setUsername(deriveSafeUsername(draft.username, firebaseUser.uid));
       } else if (firebaseUser.email) {
-        const prefix = firebaseUser.email
-          .split('@')[0]
-          .toLowerCase()
-          .replace(/[^a-z0-9_]/g, '_');
-        setUsername(prefix.slice(0, 20));
+        setUsername(deriveSafeUsername(firebaseUser.email.split('@')[0], firebaseUser.uid));
+      } else {
+        setUsername(deriveSafeUsername('', firebaseUser.uid));
       }
     }
     if (!onboardingAvatar && firebaseUser.photoURL) {
       setOnboardingAvatar(firebaseUser.photoURL);
     }
-  }, [firebaseUser, displayName, username, onboardingAvatar]);
+  }, [firebaseUser, displayName, username, onboardingAvatar, deriveSafeUsername]);
 
   const isFounder =
     Boolean(firebaseUser?.emailVerified) &&
     isBootstrappedAdminEmail(firebaseUser?.email);
-
-  const normalizeUsername = (val: string) =>
-    val.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
 
   const handleSignInEmail = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -270,6 +286,7 @@ export function AuthGate({
     try {
       await reload(firebaseUser);
       if (auth.currentUser?.emailVerified) {
+        await auth.currentUser.getIdToken(true);
         window.location.reload();
       } else {
         setError('Email is not verified yet. Click the link in your inbox, then tap again.');
@@ -280,6 +297,29 @@ export function AuthGate({
       setBusy(false);
     }
   };
+
+  // Auto-detect email verification when user switches back from their inbox
+  useEffect(() => {
+    if (!firebaseUser || firebaseUser.emailVerified) return;
+    const checkOnReturn = async () => {
+      if (document.visibilityState === 'hidden') return;
+      try {
+        await reload(firebaseUser);
+        if (auth.currentUser?.emailVerified) {
+          await auth.currentUser.getIdToken(true);
+          window.location.reload();
+        }
+      } catch {
+        // ignore transient refresh errors
+      }
+    };
+    window.addEventListener('focus', checkOnReturn);
+    document.addEventListener('visibilitychange', checkOnReturn);
+    return () => {
+      window.removeEventListener('focus', checkOnReturn);
+      document.removeEventListener('visibilitychange', checkOnReturn);
+    };
+  }, [firebaseUser]);
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -300,50 +340,85 @@ export function AuthGate({
     }
   };
 
-  const handleCompleteProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!firebaseUser || !firebaseUser.emailVerified) return;
+  const provisionAccountProfile = useCallback(
+    async ({
+      user,
+      rawUsername,
+      rawDisplayName,
+      rawBio,
+      avatarUrl,
+      allowAutoSuffix,
+    }: {
+      user: User;
+      rawUsername: string;
+      rawDisplayName: string;
+      rawBio: string;
+      avatarUrl: string;
+      allowAutoSuffix: boolean;
+    }): Promise<void> => {
+      // Force-refresh ID token so Firestore rules see email_verified == true immediately
+      await user.getIdToken(true);
 
-    const cleanUsername = normalizeUsername(username);
-    const cleanName = displayName.trim().slice(0, 64);
+      let cleanUsername = normalizeUsername(rawUsername);
+      if (cleanUsername.length < 3 || cleanUsername.length > 24) {
+        if (!allowAutoSuffix) {
+          throw new Error(
+            'Username must be 3–24 characters using letters, numbers, or underscores.',
+          );
+        }
+        cleanUsername = deriveSafeUsername(rawUsername, user.uid);
+      }
 
-    if (cleanUsername.length < 3 || cleanUsername.length > 24) {
-      setError('Username must be 3–24 characters using letters, numbers, or underscores.');
-      return;
-    }
-    if (cleanName.length < 2) {
-      setError('Display name must be at least 2 characters.');
-      return;
-    }
+      const cleanName = rawDisplayName.trim().slice(0, 64) || cleanUsername;
+      if (cleanName.length < 2) {
+        throw new Error('Display name must be at least 2 characters.');
+      }
 
-    setBusy(true);
-    setError('');
+      // Check username availability (and pick a unique suffix automatically during 1-tap auto-setup)
+      let usernameRef = doc(db, 'usernames', cleanUsername);
+      let existingUsername = await getDoc(usernameRef);
+      let shouldCreateUsername = true;
 
-    try {
-      const usernameRef = doc(db, 'usernames', cleanUsername);
-      const existingUsername = await getDoc(usernameRef);
       if (existingUsername.exists()) {
         const owner = (existingUsername.data() as { uid?: string }).uid;
-        if (owner && owner !== firebaseUser.uid) {
-          setError(`@${cleanUsername} is already taken. Try adding a number or underscore.`);
-          setBusy(false);
-          return;
+        if (owner === user.uid) {
+          shouldCreateUsername = false;
+        } else if (allowAutoSuffix) {
+          const suffix = user.uid.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5);
+          cleanUsername = `${cleanUsername.slice(0, 18)}_${suffix}`;
+          usernameRef = doc(db, 'usernames', cleanUsername);
+          existingUsername = await getDoc(usernameRef);
+          if (existingUsername.exists()) {
+            const owner2 = (existingUsername.data() as { uid?: string }).uid;
+            if (owner2 === user.uid) {
+              shouldCreateUsername = false;
+            } else {
+              throw new Error(`@${cleanUsername} is already taken. Choose a custom handle below.`);
+            }
+          }
+        } else {
+          throw new Error(`@${cleanUsername} is already taken. Try adding a number or underscore.`);
         }
       }
 
+      const existingMembership = await getDoc(doc(db, 'memberships', user.uid)).catch(() => null);
+      const shouldCreateMembership = !existingMembership?.exists();
+      const founderAccount =
+        Boolean(user.emailVerified) && isBootstrappedAdminEmail(user.email);
+
       const commitBatch = async (memberStatus: 'approved' | 'pending') => {
         const now = serverTimestamp();
-        const role = isFounder ? 'admin' : 'member';
-        const status = isFounder ? 'approved' : memberStatus;
-        const code = isFounder ? 'FOUNDER' : 'PUBLIC';
+        const role = founderAccount ? 'admin' : 'member';
+        const status = founderAccount ? 'approved' : memberStatus;
+        const code = founderAccount ? 'FOUNDER' : 'PUBLIC';
 
         const batch = writeBatch(db);
-        batch.set(doc(db, 'profiles', firebaseUser.uid), {
-          uid: firebaseUser.uid,
+        batch.set(doc(db, 'profiles', user.uid), {
+          uid: user.uid,
           username: cleanUsername,
           displayName: cleanName,
-          bio: bio.trim().slice(0, 300),
-          avatarUrl: onboardingAvatar || firebaseUser.photoURL || '',
+          bio: rawBio.trim().slice(0, 300),
+          avatarUrl: avatarUrl || user.photoURL || '',
           coverUrl: '',
           role,
           status,
@@ -360,37 +435,44 @@ export function AuthGate({
           blockedUids: [],
           themePreference: theme,
           accentColor: 'sapphire',
-          wallpaperPreset: 'nebula',
+          wallpaper: 'nebula',
           animationIntensity: 'full',
           customCursor: true,
           createdAt: now,
           updatedAt: now,
         });
 
-        batch.set(doc(db, 'memberships', firebaseUser.uid), {
-          uid: firebaseUser.uid,
-          username: cleanUsername,
-          displayName: cleanName,
-          status,
-          role,
-          inviteCode: code,
-          reviewedBy: isFounder ? firebaseUser.uid : '',
-          createdAt: now,
-          updatedAt: now,
-        });
+        if (shouldCreateMembership) {
+          batch.set(doc(db, 'memberships', user.uid), {
+            uid: user.uid,
+            username: cleanUsername,
+            displayName: cleanName,
+            status,
+            role,
+            inviteCode: code,
+            reviewedBy: founderAccount ? user.uid : '',
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
 
-        batch.set(usernameRef, {
-          uid: firebaseUser.uid,
-          username: cleanUsername,
-          createdAt: now,
-        });
-
-        if (isFounder) {
-          batch.set(doc(db, 'admins', firebaseUser.uid), {
-            uid: firebaseUser.uid,
-            grantedBy: firebaseUser.uid,
+        if (shouldCreateUsername) {
+          batch.set(usernameRef, {
+            uid: user.uid,
+            username: cleanUsername,
             createdAt: now,
           });
+        }
+
+        if (founderAccount) {
+          const existingAdmin = await getDoc(doc(db, 'admins', user.uid)).catch(() => null);
+          if (!existingAdmin?.exists()) {
+            batch.set(doc(db, 'admins', user.uid), {
+              uid: user.uid,
+              grantedBy: user.uid,
+              createdAt: now,
+            });
+          }
         }
 
         await batch.commit();
@@ -399,8 +481,7 @@ export function AuthGate({
       try {
         await commitBatch('approved');
       } catch (firstErr) {
-        if (!isFounder && isPermissionDenied(firstErr)) {
-          // Seamless compatibility fallback if deployed Firestore rules still expect initial status 'pending'
+        if (!founderAccount && isPermissionDenied(firstErr)) {
           await commitBatch('pending');
         } else {
           throw firstErr;
@@ -408,15 +489,121 @@ export function AuthGate({
       }
 
       try {
-        sessionStorage.removeItem(`${DRAFT_KEY_PREFIX}${firebaseUser.uid}`);
+        sessionStorage.removeItem(`${DRAFT_KEY_PREFIX}${user.uid}`);
       } catch {
         // ignore
       }
 
       onProfileCreated();
+    },
+    [deriveSafeUsername, normalizeUsername, onProfileCreated, theme],
+  );
+
+  // Instant zero-friction onboarding for new verified sign-ins (Google or Email) so new users enter MA² directly
+  useEffect(() => {
+    if (
+      authLoading ||
+      profileLoading ||
+      !firebaseUser ||
+      !firebaseUser.emailVerified ||
+      profile ||
+      maintenanceBlocked
+    ) {
+      return;
+    }
+    if (autoTriedUidRef.current === firebaseUser.uid) return;
+    autoTriedUidRef.current = firebaseUser.uid;
+
+    let cancelled = false;
+    const runAutoSetup = async () => {
+      setAutoProvisioning(true);
+      setError('');
+      try {
+        let draft: { username?: string; displayName?: string } = {};
+        try {
+          const raw = sessionStorage.getItem(`${DRAFT_KEY_PREFIX}${firebaseUser.uid}`);
+          if (raw) draft = JSON.parse(raw) as { username?: string; displayName?: string };
+        } catch {
+          // ignore
+        }
+
+        const fallbackName =
+          draft.displayName ||
+          firebaseUser.displayName ||
+          firebaseUser.email?.split('@')[0] ||
+          'MA2 Member';
+        const fallbackUsername =
+          draft.username ||
+          firebaseUser.email?.split('@')[0] ||
+          firebaseUser.displayName ||
+          `member_${firebaseUser.uid.slice(0, 6)}`;
+
+        await provisionAccountProfile({
+          user: firebaseUser,
+          rawUsername: fallbackUsername,
+          rawDisplayName: fallbackName,
+          rawBio: '',
+          avatarUrl: firebaseUser.photoURL || '',
+          allowAutoSuffix: true,
+        });
+      } catch (err) {
+        if (!cancelled) {
+          console.error('Auto profile setup fell back to manual form:', err);
+          if (isPermissionDenied(err)) {
+            setError(
+              'Could not complete automatic setup due to permissions. Tap Enter MA² below to retry.',
+            );
+          } else {
+            setError(err instanceof Error ? err.message : 'Finish setting up your profile below.');
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          setAutoProvisioning(false);
+        }
+      }
+    };
+
+    void runAutoSetup();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    authLoading,
+    profileLoading,
+    firebaseUser,
+    profile,
+    maintenanceBlocked,
+    provisionAccountProfile,
+  ]);
+
+  const handleCompleteProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !firebaseUser.emailVerified) return;
+
+    setBusy(true);
+    setError('');
+
+    try {
+      await provisionAccountProfile({
+        user: firebaseUser,
+        rawUsername: username,
+        rawDisplayName: displayName,
+        rawBio: bio,
+        avatarUrl: onboardingAvatar,
+        allowAutoSuffix: false,
+      });
     } catch (err) {
       if (isPermissionDenied(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `profiles/${firebaseUser.uid}`);
+        console.error('Profile creation permission error:', err);
+        setError(
+          'Permission denied while creating your profile. Please sign out and sign in again, or try a different username.',
+        );
+        try {
+          handleFirestoreError(err, OperationType.WRITE, `profiles/${firebaseUser.uid}`);
+        } catch {
+          // Error already surfaced cleanly in the UI banner above
+        }
       } else {
         setError(err instanceof Error ? err.message : 'Could not create your profile.');
       }
@@ -425,12 +612,12 @@ export function AuthGate({
     }
   };
 
-  if (authLoading || profileLoading) {
+  if (authLoading || profileLoading || autoProvisioning) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-6 gap-4">
         <BrandMark size="md" animated3d />
         <p className="text-xs font-medium tracking-wide text-slate-500 dark:text-slate-400">
-          Opening MA²...
+          {autoProvisioning ? 'Signing you into MA²...' : 'Opening MA²...'}
         </p>
       </div>
     );

@@ -89,6 +89,7 @@ interface PeerEntry {
   polite: boolean;
   pendingCandidates: RTCIceCandidateInit[];
   restartedIce: boolean;
+  negotiateTimer: number | null;
 }
 
 interface RecordedArtifact {
@@ -279,6 +280,7 @@ function RemoteAudioElement({
 function RemoteMediaTile({
   participant,
   stream,
+  trackVersion = 0,
   connectionState,
   audioBlocked,
   onUnlockAudio,
@@ -290,6 +292,7 @@ function RemoteMediaTile({
 }: {
   participant: CallParticipant;
   stream?: MediaStream;
+  trackVersion?: number;
   connectionState?: RTCPeerConnectionState;
   audioBlocked: boolean;
   onUnlockAudio: () => void;
@@ -302,27 +305,39 @@ function RemoteMediaTile({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [, setTrackTick] = useState(0);
 
+  const liveVideoTracks = stream
+    ? stream.getVideoTracks().filter((t) => t.readyState === 'live' && t.enabled)
+    : [];
   const hasLiveVideoTrack = Boolean(
-    stream &&
-      stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled) &&
-      (!participant.cameraOff || participant.screenSharing),
+    liveVideoTracks.length > 0 &&
+      (!participant.cameraOff ||
+        participant.screenSharing ||
+        liveVideoTracks.some((t) => !t.muted)),
   );
   const isSpeaking = useSpeakingMonitor(stream, !participant.muted);
 
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!videoEl || !stream) return;
+    videoEl.muted = true;
     if (videoEl.srcObject !== stream) {
       videoEl.srcObject = stream;
     }
     const playVideo = () => {
-      void videoEl.play().catch(() => {});
+      if (videoEl.paused || videoEl.readyState >= 2) {
+        void videoEl.play().catch(() => {});
+      }
     };
     playVideo();
 
     const bump = () => {
       setTrackTick((n) => n + 1);
       playVideo();
+    };
+    const resumeOnGesture = () => {
+      if (videoEl.paused) {
+        void videoEl.play().catch(() => {});
+      }
     };
     const vTracks = stream.getVideoTracks();
     vTracks.forEach((t) => {
@@ -331,6 +346,9 @@ function RemoteMediaTile({
       t.addEventListener('ended', bump);
     });
     stream.addEventListener('addtrack', bump);
+    stream.addEventListener('removetrack', bump);
+    window.addEventListener('pointerdown', resumeOnGesture, { passive: true });
+    window.addEventListener('touchstart', resumeOnGesture, { passive: true });
     return () => {
       vTracks.forEach((t) => {
         t.removeEventListener('unmute', bump);
@@ -338,8 +356,11 @@ function RemoteMediaTile({
         t.removeEventListener('ended', bump);
       });
       stream.removeEventListener('addtrack', bump);
+      stream.removeEventListener('removetrack', bump);
+      window.removeEventListener('pointerdown', resumeOnGesture);
+      window.removeEventListener('touchstart', resumeOnGesture);
     };
-  }, [stream, hasLiveVideoTrack]);
+  }, [stream, trackVersion, hasLiveVideoTrack]);
 
   const stateLabel =
     connectionState === 'connected'
@@ -363,11 +384,19 @@ function RemoteMediaTile({
         autoPlay
         playsInline
         muted
-        className={`w-full h-full object-cover ${hasLiveVideoTrack ? 'block' : 'hidden'}`}
+        onLoadedMetadata={(e) => {
+          void e.currentTarget.play().catch(() => {});
+        }}
+        onCanPlay={(e) => {
+          void e.currentTarget.play().catch(() => {});
+        }}
+        className={`w-full h-full object-cover transition-opacity duration-200 ${
+          hasLiveVideoTrack ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
       />
 
       {!hasLiveVideoTrack && (
-        <div className="flex flex-col items-center gap-2 p-4 text-center">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center bg-slate-950">
           <div
             className={`rounded-full p-1 transition-all ${
               isSpeaking ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950' : ''
@@ -510,6 +539,7 @@ export function ConnectView({
   const [selectedCamId, setSelectedCamId] = useState('');
 
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [remoteTrackVersions, setRemoteTrackVersions] = useState<Record<string, number>>({});
   const [peerStates, setPeerStates] = useState<Record<string, RTCPeerConnectionState>>({});
   const [localStreamTick, setLocalStreamTick] = useState(0);
 
@@ -549,6 +579,7 @@ export function ConnectView({
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Record<string, PeerEntry>>({});
+  const remoteStreamsRef = useRef<Record<string, MediaStream>>({});
   const signalQueueRef = useRef<Record<string, Promise<void>>>({});
   const handledSignalsRef = useRef<Set<string>>(new Set());
   const autoJoinedCallIdRef = useRef<string | null>(null);
@@ -1288,6 +1319,10 @@ export function ConnectView({
   const closePeer = useCallback((peerUid: string) => {
     const entry = peersRef.current[peerUid];
     if (entry) {
+      if (entry.negotiateTimer !== null) {
+        window.clearTimeout(entry.negotiateTimer);
+        entry.negotiateTimer = null;
+      }
       try {
         entry.pc.onnegotiationneeded = null;
         entry.pc.onicecandidate = null;
@@ -1300,8 +1335,15 @@ export function ConnectView({
       }
       delete peersRef.current[peerUid];
     }
+    delete remoteStreamsRef.current[peerUid];
     delete signalQueueRef.current[peerUid];
     setRemoteStreams((prev) => {
+      if (!(peerUid in prev)) return prev;
+      const next = { ...prev };
+      delete next[peerUid];
+      return next;
+    });
+    setRemoteTrackVersions((prev) => {
       if (!(peerUid in prev)) return prev;
       const next = { ...prev };
       delete next[peerUid];
@@ -1319,6 +1361,7 @@ export function ConnectView({
     stopCallRecording();
     Object.keys(peersRef.current).forEach((uid) => closePeer(uid));
     peersRef.current = {};
+    remoteStreamsRef.current = {};
     signalQueueRef.current = {};
     handledSignalsRef.current.clear();
 
@@ -1331,6 +1374,7 @@ export function ConnectView({
       screenStreamRef.current = null;
     }
     setRemoteStreams({});
+    setRemoteTrackVersions({});
     setPeerStates({});
     setAudioBlockedPeers({});
     setScreenSharing(false);
@@ -1383,79 +1427,20 @@ export function ConnectView({
         polite: currentUser.uid < peerUid,
         pendingCandidates: [],
         restartedIce: false,
+        negotiateTimer: null,
       };
       peersRef.current[peerUid] = entry;
 
-      const localStream = localStreamRef.current;
-      const screenStream = screenStreamRef.current;
-      if (localStream) {
-        localStream.getAudioTracks().forEach((track) => {
-          pc.addTrack(track, localStream);
-        });
-        if (screenStream && screenStream.getVideoTracks()[0]) {
-          pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
-        } else {
-          localStream.getVideoTracks().forEach((track) => {
-            pc.addTrack(track, localStream);
-          });
-        }
-      } else if (screenStream) {
-        screenStream.getTracks().forEach((track) => {
-          pc.addTrack(track, screenStream);
-        });
-      }
-
-      if (pc.getTransceivers().every((t) => t.receiver?.track?.kind !== 'audio')) {
-        pc.addTransceiver('audio', { direction: 'sendrecv' });
-      }
-      if (pc.getTransceivers().every((t) => t.receiver?.track?.kind !== 'video')) {
-        pc.addTransceiver('video', { direction: 'sendrecv' });
-      }
-
-      pc.ontrack = (ev) => {
-        const updateRemote = () => {
-          const incomingStream = ev.streams[0];
-          setRemoteStreams((prev) => {
-            const current = prev[peerUid];
-            const merged = new MediaStream();
-            const seen = new Set<string>();
-            if (incomingStream) {
-              incomingStream.getTracks().forEach((t) => {
-                if (t.readyState !== 'ended') {
-                  merged.addTrack(t);
-                  seen.add(t.id);
-                }
-              });
-            }
-            if (!seen.has(ev.track.id) && ev.track.readyState !== 'ended') {
-              merged.addTrack(ev.track);
-              seen.add(ev.track.id);
-            }
-            if (current) {
-              current.getTracks().forEach((t) => {
-                if (!seen.has(t.id) && t.readyState === 'live') {
-                  merged.addTrack(t);
-                }
-              });
-            }
-            return { ...prev, [peerUid]: merged };
-          });
-        };
-        updateRemote();
-        ev.track.onunmute = () => updateRemote();
-        ev.track.onended = () => updateRemote();
+      const bumpRemoteVersion = () => {
+        setRemoteTrackVersions((prev) => ({
+          ...prev,
+          [peerUid]: (prev[peerUid] || 0) + 1,
+        }));
       };
 
-      pc.onicecandidate = (ev) => {
-        if (ev.candidate) {
-          void sendSignal(callId, peerUid, 'candidate', JSON.stringify(ev.candidate.toJSON())).catch(
-            () => {},
-          );
-        }
-      };
-
-      pc.onnegotiationneeded = async () => {
-        if (pc.signalingState === 'closed') return;
+      const sendNegotiatedOffer = async () => {
+        if (pc.signalingState === 'closed' || entry.makingOffer) return;
+        if (pc.signalingState !== 'stable') return;
         try {
           entry.makingOffer = true;
           try {
@@ -1472,6 +1457,70 @@ export function ConnectView({
         } finally {
           entry.makingOffer = false;
         }
+      };
+
+      // Attach ALL peer event listeners BEFORE adding tracks or transceivers so no event is missed
+      pc.ontrack = (ev) => {
+        let persistent = remoteStreamsRef.current[peerUid];
+        if (!persistent) {
+          persistent = new MediaStream();
+          remoteStreamsRef.current[peerUid] = persistent;
+        }
+
+        const attachTrack = (track: MediaStreamTrack) => {
+          if (track.readyState === 'ended') return;
+          // Remove stale or ended tracks of the same kind before adding the new live track
+          persistent.getTracks().forEach((existingTrack) => {
+            if (
+              existingTrack.kind === track.kind &&
+              (existingTrack.readyState === 'ended' || existingTrack.id !== track.id)
+            ) {
+              persistent.removeTrack(existingTrack);
+            }
+          });
+          if (!persistent.getTracks().some((t) => t.id === track.id)) {
+            persistent.addTrack(track);
+          }
+        };
+
+        if (ev.streams[0]) {
+          ev.streams[0].getTracks().forEach((t) => attachTrack(t));
+        }
+        attachTrack(ev.track);
+
+        setRemoteStreams((prev) =>
+          prev[peerUid] === persistent ? prev : { ...prev, [peerUid]: persistent },
+        );
+        bumpRemoteVersion();
+
+        ev.track.onunmute = () => bumpRemoteVersion();
+        ev.track.onmute = () => bumpRemoteVersion();
+        ev.track.onended = () => {
+          if (persistent.getTracks().some((t) => t.id === ev.track.id)) {
+            persistent.removeTrack(ev.track);
+          }
+          bumpRemoteVersion();
+        };
+      };
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          void sendSignal(callId, peerUid, 'candidate', JSON.stringify(ev.candidate.toJSON())).catch(
+            () => {},
+          );
+        }
+      };
+
+      pc.onnegotiationneeded = () => {
+        if (pc.signalingState === 'closed') return;
+        if (entry.negotiateTimer !== null) {
+          window.clearTimeout(entry.negotiateTimer);
+        }
+        // Coalesce back-to-back audio+video track additions into one clean SDP offer
+        entry.negotiateTimer = window.setTimeout(() => {
+          entry.negotiateTimer = null;
+          void sendNegotiatedOffer();
+        }, 60);
       };
 
       const syncState = () => {
@@ -1494,6 +1543,41 @@ export function ConnectView({
 
       pc.onconnectionstatechange = syncState;
       pc.oniceconnectionstatechange = syncState;
+
+      // Now attach local live media tracks and ensure sendrecv transceivers for both audio & video
+      const localStream = localStreamRef.current;
+      const screenStream = screenStreamRef.current;
+      if (localStream) {
+        localStream.getAudioTracks().forEach((track) => {
+          if (track.readyState === 'live') {
+            pc.addTrack(track, localStream);
+          }
+        });
+        const screenTrack = screenStream?.getVideoTracks().find((t) => t.readyState === 'live');
+        if (screenStream && screenTrack) {
+          pc.addTrack(screenTrack, screenStream);
+        } else {
+          localStream.getVideoTracks().forEach((track) => {
+            if (track.readyState === 'live') {
+              pc.addTrack(track, localStream);
+            }
+          });
+        }
+      } else if (screenStream) {
+        screenStream.getTracks().forEach((track) => {
+          if (track.readyState === 'live') {
+            pc.addTrack(track, screenStream);
+          }
+        });
+      }
+
+      if (pc.getTransceivers().every((t) => t.receiver?.track?.kind !== 'audio')) {
+        pc.addTransceiver('audio', { direction: 'sendrecv' });
+      }
+      if (pc.getTransceivers().every((t) => t.receiver?.track?.kind !== 'video')) {
+        pc.addTransceiver('video', { direction: 'sendrecv' });
+      }
+
       syncState();
 
       return entry;
@@ -1625,18 +1709,27 @@ export function ConnectView({
   // Initiate connections deterministically when participants change
   useEffect(() => {
     if (!activeCallId || !activeCall) return;
+    const timers: number[] = [];
     for (const p of participants) {
       if (p.uid === currentUser.uid) continue;
       if (!peersRef.current[p.uid] && currentUser.uid > p.uid) {
         const entry = ensurePeerConnection(activeCallId, p.uid);
-        if (entry.pc.getTransceivers().length === 0) {
-          entry.pc.addTransceiver('audio', { direction: 'recvonly' });
-          if (activeCall.callType !== 'voice') {
-            entry.pc.addTransceiver('video', { direction: 'recvonly' });
+        // Safety fallback in case the browser did not fire onnegotiationneeded automatically
+        const fallbackTimer = window.setTimeout(() => {
+          if (
+            entry.pc.signalingState === 'stable' &&
+            !entry.pc.localDescription &&
+            !entry.makingOffer
+          ) {
+            entry.pc.onnegotiationneeded?.(new Event('negotiationneeded'));
           }
-        }
+        }, 180);
+        timers.push(fallbackTimer);
       }
     }
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+    };
   }, [participants, activeCallId, activeCall, currentUser.uid, ensurePeerConnection]);
 
   const syncTrackToPeers = useCallback(
@@ -1645,20 +1738,30 @@ export function ConnectView({
         if (pc.signalingState === 'closed') return;
         const sender = pc.getSenders().find((s) => s.track?.kind === kind);
         if (sender) {
-          void sender.replaceTrack(newTrack).catch(() => {});
-          const transceiver = pc.getTransceivers().find((t) => t.sender === sender);
-          if (
-            transceiver &&
-            (transceiver.direction === 'recvonly' || transceiver.direction === 'inactive')
-          ) {
-            transceiver.direction = 'sendrecv';
-          }
+          void sender
+            .replaceTrack(newTrack)
+            .then(() => {
+              const transceiver = pc.getTransceivers().find((t) => t.sender === sender);
+              if (
+                transceiver &&
+                (transceiver.direction === 'recvonly' || transceiver.direction === 'inactive')
+              ) {
+                transceiver.direction = 'sendrecv';
+              }
+            })
+            .catch(() => {});
         } else {
           const transceivers = pc.getTransceivers();
-          const available = transceivers.find((t) => t.receiver?.track?.kind === kind && !t.sender.track);
+          const available = transceivers.find(
+            (t) => t.receiver?.track?.kind === kind && !t.sender.track,
+          );
           if (available) {
-            void available.sender.replaceTrack(newTrack).catch(() => {});
-            available.direction = 'sendrecv';
+            void available.sender
+              .replaceTrack(newTrack)
+              .then(() => {
+                available.direction = 'sendrecv';
+              })
+              .catch(() => {});
           } else {
             try {
               pc.addTrack(newTrack, stream);
@@ -1696,6 +1799,34 @@ export function ConnectView({
         ? { deviceId: { exact: selectedMicId }, echoCancellation: true, noiseSuppression: true }
         : { echoCancellation: true, noiseSuppression: true };
 
+      const applyAcquiredStream = (stream: MediaStream, videoWanted: boolean) => {
+        if (localStreamRef.current && localStreamRef.current !== stream) {
+          localStreamRef.current.getTracks().forEach((t) => t.stop());
+        }
+        stream.getVideoTracks().forEach((t) => {
+          t.enabled = true;
+        });
+
+        localStreamRef.current = stream;
+        const audioTrack = stream.getAudioTracks().find((t) => t.readyState === 'live');
+        if (audioTrack) syncTrackToPeers('audio', audioTrack, stream);
+        const videoTrack = stream.getVideoTracks().find((t) => t.readyState === 'live');
+        if (videoTrack && !screenStreamRef.current) syncTrackToPeers('video', videoTrack, stream);
+
+        if (localVideoRef.current) {
+          localVideoRef.current.muted = true;
+          localVideoRef.current.srcObject = stream;
+          void localVideoRef.current.play().catch(() => {});
+        }
+        const hasAud = Boolean(audioTrack);
+        const hasVid = Boolean(videoTrack);
+        setMuted(!hasAud);
+        setCameraOff(!videoWanted || !hasVid);
+        setLocalStreamTick((n) => n + 1);
+        void refreshDevices();
+        return { audio: hasAud, video: hasVid };
+      };
+
       try {
         let stream: MediaStream;
         try {
@@ -1711,7 +1842,7 @@ export function ConnectView({
           try {
             stream = await navigator.mediaDevices.getUserMedia({
               audio: true,
-              video: wantVideo ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
+              video: wantVideo ? { facingMode } : false,
             });
           } catch {
             stream = await navigator.mediaDevices.getUserMedia({
@@ -1721,44 +1852,27 @@ export function ConnectView({
           }
         }
 
-        stream.getVideoTracks().forEach((t) => {
-          t.enabled = true;
-        });
-
-        localStreamRef.current = stream;
-        // Immediately attach newly acquired tracks to any already-open peer connections
-        const audioTrack = stream.getAudioTracks()[0];
-        if (audioTrack) syncTrackToPeers('audio', audioTrack, stream);
-        const videoTrack = stream.getVideoTracks()[0];
-        if (videoTrack && !screenStreamRef.current) syncTrackToPeers('video', videoTrack, stream);
-
-        if (localVideoRef.current) {
-          localVideoRef.current.muted = true;
-          localVideoRef.current.srcObject = stream;
-          void localVideoRef.current.play().catch(() => {});
-        }
-        setMuted(false);
-        const hasVid = stream.getVideoTracks().length > 0 && stream.getVideoTracks()[0].readyState === 'live';
-        setCameraOff(!wantVideo || !hasVid);
-        setLocalStreamTick((n) => n + 1);
-        void refreshDevices();
-        return { audio: stream.getAudioTracks().length > 0, video: hasVid };
+        return applyAcquiredStream(stream, wantVideo);
       } catch (err) {
         if (wantVideo) {
+          // Try video-only first in case microphone is absent/blocked on desktop
+          try {
+            const videoOnly = await navigator.mediaDevices.getUserMedia({
+              audio: false,
+              video: { facingMode },
+            });
+            setMediaNotice('Microphone unavailable — joined with live camera video.');
+            return applyAcquiredStream(videoOnly, true);
+          } catch {
+            // Try audio-only fallback next
+          }
           try {
             const audioOnly = await navigator.mediaDevices.getUserMedia({
               audio: audioConstraint,
               video: false,
             });
-            localStreamRef.current = audioOnly;
-            const audioTrack = audioOnly.getAudioTracks()[0];
-            if (audioTrack) syncTrackToPeers('audio', audioTrack, audioOnly);
-            setMuted(false);
-            setCameraOff(true);
             setMediaNotice('Camera unavailable — joined with live voice audio.');
-            setLocalStreamTick((n) => n + 1);
-            void refreshDevices();
-            return { audio: true, video: false };
+            return applyAcquiredStream(audioOnly, false);
           } catch {
             // fall through to listen-only
           }
@@ -1967,8 +2081,13 @@ export function ConnectView({
     if (target.hostUid === currentUser.uid || target.participantIds.includes(currentUser.uid)) {
       void (async () => {
         await fetchIceServers();
-        if (!localStreamRef.current) {
-          const res = await acquireLocalMedia(target.callType !== 'voice');
+        const wantVideo = target.callType !== 'voice';
+        const existing = localStreamRef.current;
+        const hasLiveAudio = Boolean(existing?.getAudioTracks().some((t) => t.readyState === 'live'));
+        const hasLiveVideo = Boolean(existing?.getVideoTracks().some((t) => t.readyState === 'live'));
+        if (!existing || !hasLiveAudio || (wantVideo && !hasLiveVideo)) {
+          cleanupRtc();
+          const res = await acquireLocalMedia(wantVideo);
           await upsertSelfParticipant(target.id, {
             muted: !res.audio,
             cameraOff: !res.video,
@@ -2407,8 +2526,8 @@ export function ConnectView({
 
   const unlockAllAudio = () => {
     setAudioBlockedPeers({});
-    document.querySelectorAll('audio').forEach((el) => {
-      void el.play().catch(() => {});
+    document.querySelectorAll('audio, video').forEach((el) => {
+      void (el as HTMLMediaElement).play().catch(() => {});
     });
   };
 
@@ -2431,8 +2550,14 @@ export function ConnectView({
     (primaryRemoteWithVideo?.stream &&
       primaryRemoteWithVideo.stream.getVideoTracks().some((t) => t.readyState === 'live') &&
       (!primaryRemoteWithVideo.participant.cameraOff ||
-        primaryRemoteWithVideo.participant.screenSharing)) ||
-      ((!cameraOff || screenSharing) && (screenStreamRef.current || localStreamRef.current)),
+        primaryRemoteWithVideo.participant.screenSharing ||
+        primaryRemoteWithVideo.stream
+          .getVideoTracks()
+          .some((t) => t.readyState === 'live' && !t.muted))) ||
+      ((!cameraOff || screenSharing) &&
+        (screenStreamRef.current || localStreamRef.current)
+          ?.getVideoTracks()
+          .some((t) => t.readyState === 'live')),
   );
 
   return (
@@ -2515,10 +2640,18 @@ export function ConnectView({
               autoPlay
               muted
               playsInline
-              className={`w-full h-full object-cover ${pipShowsVideo ? 'block' : 'hidden'}`}
+              onLoadedMetadata={(e) => {
+                void e.currentTarget.play().catch(() => {});
+              }}
+              onCanPlay={(e) => {
+                void e.currentTarget.play().catch(() => {});
+              }}
+              className={`w-full h-full object-cover transition-opacity duration-200 ${
+                pipShowsVideo ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
             />
             {!pipShowsVideo && (
-              <div className="flex flex-col items-center gap-1.5 p-3 text-center">
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 p-3 text-center bg-slate-900">
                 <MemberAvatar
                   src={primaryRemoteWithVideo?.participant.avatarUrl || currentUser.avatarUrl}
                   name={primaryRemoteWithVideo?.participant.displayName || currentUser.displayName}
@@ -2700,6 +2833,7 @@ export function ConnectView({
                         key={p.uid}
                         participant={p}
                         stream={remoteStreams[p.uid]}
+                        trackVersion={remoteTrackVersions[p.uid] || 0}
                         connectionState={peerStates[p.uid]}
                         audioBlocked={Boolean(audioBlockedPeers[p.uid])}
                         onUnlockAudio={unlockAllAudio}
@@ -2751,13 +2885,21 @@ export function ConnectView({
                       autoPlay
                       muted
                       playsInline
-                      className={`w-full h-full object-cover ${
-                        !cameraOff || screenSharing ? 'block' : 'hidden'
+                      onLoadedMetadata={(e) => {
+                        void e.currentTarget.play().catch(() => {});
+                      }}
+                      onCanPlay={(e) => {
+                        void e.currentTarget.play().catch(() => {});
+                      }}
+                      className={`w-full h-full object-cover transition-opacity duration-200 ${
+                        !cameraOff || screenSharing
+                          ? 'opacity-100'
+                          : 'opacity-0 pointer-events-none'
                       } ${!screenSharing && facingMode === 'user' ? '-scale-x-100' : ''}`}
                     />
 
                     {cameraOff && !screenSharing && (
-                      <div className="flex flex-col items-center gap-2 p-4 text-center">
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center bg-[#111B21]">
                         <div
                           className={`rounded-full p-1 transition-all ${
                             localSpeaking ? 'ring-2 ring-[#00A884] ring-offset-2 ring-offset-[#111B21]' : ''
