@@ -579,14 +579,19 @@ function Ma2App() {
           />
         </div>
       ) : (
-        <div className="min-h-screen relative">
-          <AmbientBackdrop />
+        <div className="h-[100dvh] w-full overflow-hidden relative bg-[#F0F2F5] dark:bg-[#0B141A]">
           <ChatAppShell
             currentUser={profile}
             activeTab={activeTab}
             onSelectTab={navigateTo}
             unreadMessages={unreadMessages}
+            inConversation={activeTab === 'messages' && activeConversationId !== null}
             incomingCall={incomingCall}
+            incomingCallerAvatar={
+              incomingCall
+                ? friends.find((f) => f.uid === incomingCall.hostUid)?.avatarUrl
+                : undefined
+            }
             onJoinCall={(callId) => {
               setPendingCallId(callId);
               setActiveTab('connect');
@@ -648,11 +653,21 @@ function Ma2App() {
             <div
               className={
                 activeTab === 'connect'
-                  ? 'fixed inset-x-0 top-14 sm:top-16 bottom-16 md:bottom-0 z-20 overflow-y-auto p-2.5 sm:p-5 lg:p-6 bg-slate-50/95 dark:bg-[#05070D]/95'
+                  ? liveCallId !== null
+                    ? 'fixed inset-0 md:left-[64px] z-50 overflow-y-auto bg-[#0B141A]'
+                    : 'fixed inset-x-0 top-14 bottom-16 md:top-0 md:bottom-0 md:left-[64px] z-20 overflow-y-auto px-3 sm:px-6 py-4 bg-[#F0F2F5] dark:bg-[#0B141A]'
                   : 'contents'
               }
             >
-              <div className={activeTab === 'connect' ? 'max-w-6xl mx-auto' : 'contents'}>
+              <div
+                className={
+                  activeTab === 'connect'
+                    ? liveCallId !== null
+                      ? 'h-full w-full'
+                      : 'max-w-5xl mx-auto'
+                    : 'contents'
+                }
+              >
                 <ConnectView
                   currentUser={profile}
                   isAdmin={isAdmin}

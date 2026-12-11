@@ -8,37 +8,65 @@
 }
 
 :root {
-  --ma2-accent: #2563eb;
-  --ma2-accent-2: #8b5cf6;
-  --ma2-accent-glow: rgba(37, 99, 235, 0.35);
+  --ma2-accent: #00a884;
+  --ma2-accent-2: #008069;
+  --ma2-accent-glow: rgba(0, 168, 132, 0.28);
 }
 
 @layer base {
   html {
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: #f0f2f5;
+    color: #111b21;
     font-family: var(--font-sans);
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
     color-scheme: light;
+    height: 100%;
   }
 
   html.dark {
-    background-color: #05070d;
-    color: #f1f5f9;
+    background-color: #0b141a;
+    color: #e9edef;
     color-scheme: dark;
   }
 
   body {
     margin: 0;
-    min-height: 100vh;
-    background-color: #f8fafc;
+    min-height: 100dvh;
+    background-color: #f0f2f5;
     overflow-x: hidden;
+    overscroll-behavior-y: none;
   }
 
   html.dark body {
-    background-color: #05070d;
+    background-color: #0b141a;
   }
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.ma2-chat-bg {
+  background-color: #efeae2;
+  background-image: radial-gradient(rgba(17, 27, 33, 0.055) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.dark .ma2-chat-bg {
+  background-color: #0b141a;
+  background-image: radial-gradient(rgba(233, 237, 239, 0.04) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.ma2-touch-no-select {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .balance-text {

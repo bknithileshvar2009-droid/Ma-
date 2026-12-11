@@ -2,24 +2,25 @@ import { useEffect } from 'react';
 import {
   CircleDot,
   MessageSquare,
-  Moon,
+  Phone,
   PhoneCall,
+  PhoneOff,
   Settings,
-  Sun,
   Users,
+  Video,
 } from 'lucide-react';
-import { usePersonalization } from '../lib/personalization';
 import type { CallSession, NavSection, Profile } from '../types/ma2';
 import { BrandMark } from './BrandMark';
 import { MemberAvatar } from './MemberAvatar';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface ChatAppShellProps {
   currentUser: Profile;
   activeTab: NavSection;
   onSelectTab: (tab: NavSection) => void;
   unreadMessages: number;
+  inConversation?: boolean;
   incomingCall?: CallSession | null;
+  incomingCallerAvatar?: string;
   onJoinCall?: (callId: string) => void;
   onDismissCall?: (callId: string) => void;
   children: React.ReactNode;
@@ -30,13 +31,13 @@ export function ChatAppShell({
   activeTab,
   onSelectTab,
   unreadMessages,
+  inConversation = false,
   incomingCall,
+  incomingCallerAvatar,
   onJoinCall,
   onDismissCall,
   children,
 }: ChatAppShellProps) {
-  const { theme, setTheme } = usePersonalization();
-
   // Gentle incoming call ringtone using Web Audio API while ringing
   useEffect(() => {
     if (!incomingCall || activeTab === 'connect') return;
@@ -88,27 +89,36 @@ export function ChatAppShell({
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
-  return (
-    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#05070D] text-slate-900 dark:text-slate-100 relative z-10">
-      {/* Clean 3-Zone Top Header */}
-      <header className="h-14 sm:h-16 border-b border-slate-200/90 dark:border-white/10 bg-white/90 dark:bg-[#080C17]/90 backdrop-blur-xl px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-40">
-        {/* Zone 1: Brand */}
-        <button
-          type="button"
-          onClick={() => onSelectTab('messages')}
-          className="flex items-center gap-2.5 shrink-0 focus:outline-none"
-        >
-          <BrandMark size="xs" animated3d />
-          <span className="font-display text-base font-bold tracking-tight ma2-metallic-text whitespace-nowrap">
-            MA²
-          </span>
-        </button>
+  const isMessagesTab = activeTab === 'messages';
+  const hideMobileChrome = isMessagesTab && inConversation;
 
-        {/* Zone 2: Desktop Primary Navigation (5 core items, single-line) */}
-        <nav
-          aria-label="Primary Navigation"
-          className="hidden md:flex items-center gap-1 p-1 rounded-2xl bg-slate-100/90 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10"
-        >
+  const mobileTitle: Partial<Record<NavSection, string>> = {
+    messages: 'MA²',
+    connect: 'Calls',
+    stories: 'Status',
+    friends: 'People',
+    settings: 'Settings',
+    profile: 'Profile',
+    notifications: 'Alerts',
+  };
+
+  return (
+    <div className="h-[100dvh] w-full flex flex-col md:flex-row bg-[#F0F2F5] dark:bg-[#0B141A] text-[#111B21] dark:text-[#E9EDEF] overflow-hidden relative">
+      {/* Desktop Left Navigation Rail (WhatsApp Web style — zero website header clutter) */}
+      <aside
+        aria-label="Primary Navigation"
+        className="hidden md:flex flex-col items-center justify-between w-[64px] shrink-0 bg-[#F0F2F5] dark:bg-[#111B21] border-r border-black/[0.08] dark:border-white/[0.07] py-3 z-40"
+      >
+        <div className="flex flex-col items-center gap-2 w-full">
+          <button
+            type="button"
+            onClick={() => onSelectTab('messages')}
+            title="MA² Messenger"
+            className="w-10 h-10 rounded-xl flex items-center justify-center mb-2 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+          >
+            <BrandMark size="xs" />
+          </button>
+
           {navTabs.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -117,140 +127,190 @@ export function ChatAppShell({
                 key={tab.id}
                 type="button"
                 onClick={() => onSelectTab(tab.id)}
-                className={`relative inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                title={tab.label}
+                aria-label={tab.label}
+                className={`relative w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
                   active
-                    ? 'bg-white dark:bg-blue-600 text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-[#D9FDD3] dark:bg-[#00A884]/20 text-[#008069] dark:text-[#00A884]'
+                    : 'text-[#54656F] dark:text-[#8696A0] hover:bg-black/5 dark:hover:bg-white/[0.06] hover:text-[#111B21] dark:hover:text-[#E9EDEF]'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{tab.label}</span>
+                <Icon className="w-5 h-5" />
                 {tab.badge !== undefined && tab.badge > 0 && (
-                  <span
-                    className={`min-w-[18px] h-[18px] px-1 rounded-full font-mono text-[10px] font-bold inline-flex items-center justify-center tabular-nums ${
-                      active
-                        ? 'bg-blue-600 dark:bg-white text-white dark:text-blue-700'
-                        : 'bg-blue-600 text-white'
-                    }`}
-                  >
+                  <span className="absolute top-1 right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-[#00A884] text-[#111B21] font-mono text-[10px] font-bold flex items-center justify-center tabular-nums">
                     {tab.badge > 99 ? '99+' : tab.badge}
                   </span>
                 )}
               </button>
             );
           })}
-        </nav>
-
-        {/* Zone 3: Compact Utilities + Profile */}
-        <div className="flex items-center gap-2 shrink-0">
-          <PWAInstallButton compact />
-
-          <button
-            type="button"
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            className="w-10 h-10 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors shrink-0"
-          >
-            {theme === 'dark' ? (
-              <Sun className="w-4 h-4 text-amber-400" />
-            ) : (
-              <Moon className="w-4 h-4 text-blue-600" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onSelectTab('profile')}
-            aria-label="Open your profile"
-            className={`flex items-center gap-2 pl-1 pr-2.5 py-1 min-h-[40px] rounded-xl border transition-colors shrink-0 ${
-              activeTab === 'profile'
-                ? 'border-blue-500/50 bg-blue-600/10 dark:bg-blue-600/20'
-                : 'border-slate-200 dark:border-white/10 bg-slate-100/70 dark:bg-white/5 hover:bg-slate-200/80 dark:hover:bg-white/10'
-            }`}
-          >
-            <MemberAvatar
-              src={currentUser.avatarUrl}
-              name={currentUser.displayName}
-              size="xs"
-              isOnline
-              showPresence
-            />
-            <span className="hidden lg:inline text-xs font-medium text-slate-800 dark:text-slate-200 max-w-[100px] truncate">
-              {currentUser.displayName.split(' ')[0]}
-            </span>
-          </button>
         </div>
-      </header>
 
-      {/* Incoming Call Banner */}
-      {incomingCall && activeTab !== 'connect' && (
-        <div className="px-4 sm:px-6 pt-3">
-          <div className="max-w-5xl mx-auto rounded-2xl border border-emerald-500/40 bg-emerald-600/15 dark:bg-emerald-600/20 backdrop-blur-md px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-lg shadow-emerald-900/15">
-            <div className="flex items-center gap-2.5 text-xs sm:text-sm">
-              <PhoneCall className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span className="font-semibold text-slate-900 dark:text-white">
-                {incomingCall.hostName} is calling ({incomingCall.callType})
-              </span>
+        {/* Profile Avatar at bottom of rail */}
+        <button
+          type="button"
+          onClick={() => onSelectTab('profile')}
+          title={`${currentUser.displayName} — Profile`}
+          aria-label="Open your profile"
+          className={`p-1 rounded-full transition-all ${
+            activeTab === 'profile'
+              ? 'ring-2 ring-[#00A884]'
+              : 'hover:ring-2 hover:ring-black/15 dark:hover:ring-white/20'
+          }`}
+        >
+          <MemberAvatar
+            src={currentUser.avatarUrl}
+            name={currentUser.displayName}
+            size="xs"
+            isOnline
+            showPresence
+          />
+        </button>
+      </aside>
+
+      {/* Mobile Compact Header (HIDDEN completely when inside an individual conversation) */}
+      {!hideMobileChrome && (
+        <header className="md:hidden shrink-0 pt-safe bg-white dark:bg-[#111B21] border-b border-black/[0.08] dark:border-white/[0.06] z-30">
+          <div className="h-14 px-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {activeTab === 'messages' && <BrandMark size="xs" />}
+              <h1 className="font-display text-xl font-bold tracking-tight text-[#111B21] dark:text-[#E9EDEF] truncate">
+                {mobileTitle[activeTab] || 'MA²'}
+              </h1>
             </div>
-            <div className="flex items-center gap-2">
+
+            <button
+              type="button"
+              onClick={() => onSelectTab('profile')}
+              aria-label="Open your profile"
+              className={`p-0.5 rounded-full transition-all ${
+                activeTab === 'profile' ? 'ring-2 ring-[#00A884]' : ''
+              }`}
+            >
+              <MemberAvatar
+                src={currentUser.avatarUrl}
+                name={currentUser.displayName}
+                size="xs"
+                isOnline
+                showPresence
+              />
+            </button>
+          </div>
+        </header>
+      )}
+
+      {/* Floating Native Incoming Call Alert (accessible even while inside an active conversation) */}
+      {incomingCall && activeTab !== 'connect' && (
+        <div className="fixed top-3 left-3 right-3 md:left-auto md:right-5 md:w-[360px] z-[70] pt-safe">
+          <div className="rounded-2xl bg-[#1F2C34] text-[#E9EDEF] border border-white/10 shadow-2xl px-4 py-3.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <MemberAvatar
+                src={incomingCallerAvatar}
+                name={incomingCall.hostName}
+                size="sm"
+                isOnline
+                showPresence
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-white truncate">
+                  {incomingCall.hostName}
+                </p>
+                <p className="text-xs text-[#00A884] flex items-center gap-1.5">
+                  {incomingCall.callType === 'voice' ? (
+                    <Phone className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Video className="w-3 h-3 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    Incoming {incomingCall.callType} call...
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => onDismissCall?.(incomingCall.id)}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-semibold transition-colors"
+                aria-label="Decline call"
+                className="w-10 h-10 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center transition-colors shadow"
               >
-                Decline
+                <PhoneOff className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={() => onJoinCall?.(incomingCall.id)}
-                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors shadow"
+                aria-label="Accept call"
+                className="w-10 h-10 rounded-full bg-[#00A884] hover:bg-[#06CF9C] text-[#111B21] flex items-center justify-center transition-colors shadow"
               >
-                Accept
+                {incomingCall.callType === 'voice' ? (
+                  <Phone className="w-4 h-4" />
+                ) : (
+                  <Video className="w-4 h-4" />
+                )}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Main Messaging Viewport */}
-      <main className="flex-1 max-w-6xl w-full mx-auto p-2.5 sm:p-5 lg:p-6 pb-20 md:pb-6 ma2-fade-in flex flex-col min-h-0">
-        {children}
+      {/* Main Content Area: edge-to-edge full height for Messages; clean padded scroll for secondary tabs */}
+      <main
+        className={
+          isMessagesTab
+            ? `flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden ${
+                hideMobileChrome ? '' : 'pb-16 md:pb-0'
+              }`
+            : 'flex-1 min-w-0 min-h-0 overflow-y-auto px-3 sm:px-6 py-4 pb-20 md:pb-6'
+        }
+      >
+        {isMessagesTab ? (
+          children
+        ) : (
+          <div className="max-w-5xl w-full mx-auto">{children}</div>
+        )}
       </main>
 
-      {/* Mobile Bottom Navigation Bar (5 clean tabs, >=48px touch targets) */}
-      <nav
-        aria-label="Mobile Navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 h-16 border-t border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#080C17]/95 backdrop-blur-xl grid grid-cols-5 items-center px-1 z-40"
-      >
-        {navTabs.map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => onSelectTab(tab.id)}
-              className={`relative flex flex-col items-center justify-center h-full min-h-[48px] text-[11px] font-medium transition-colors ${
-                active
-                  ? 'text-blue-600 dark:text-blue-400'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              {active && (
-                <span className="absolute top-0 w-8 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400" />
-              )}
-              <Icon className="w-5 h-5 mb-0.5" />
-              <span className="whitespace-nowrap">{tab.label}</span>
-              {tab.badge !== undefined && tab.badge > 0 && (
-                <span className="absolute top-1.5 right-1/2 translate-x-4 min-w-[16px] h-[16px] px-1 rounded-full bg-blue-600 text-white font-mono text-[9px] font-bold flex items-center justify-center tabular-nums shadow">
-                  {tab.badge > 99 ? '99+' : tab.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile Bottom Navigation Bar (HIDDEN completely inside individual conversations) */}
+      {!hideMobileChrome && (
+        <nav
+          aria-label="Mobile Navigation"
+          className="md:hidden fixed bottom-0 left-0 right-0 pb-safe bg-white dark:bg-[#111B21] border-t border-black/[0.08] dark:border-white/[0.07] z-30"
+        >
+          <div className="h-16 grid grid-cols-5 items-center px-1">
+            {navTabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onSelectTab(tab.id)}
+                  className={`relative flex flex-col items-center justify-center h-full min-h-[48px] text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'text-[#008069] dark:text-[#00A884]'
+                      : 'text-[#54656F] dark:text-[#8696A0]'
+                  }`}
+                >
+                  <span
+                    className={`px-3.5 py-1 rounded-full transition-colors mb-0.5 ${
+                      active ? 'bg-[#D9FDD3] dark:bg-[#00A884]/20' : ''
+                    }`}
+                  >
+                    <Icon className="w-5 h-5" />
+                  </span>
+                  <span className="whitespace-nowrap leading-none">{tab.label}</span>
+                  {tab.badge !== undefined && tab.badge > 0 && (
+                    <span className="absolute top-1.5 right-1/2 translate-x-4 min-w-[16px] h-[16px] px-1 rounded-full bg-[#00A884] text-[#111B21] font-mono text-[9px] font-bold flex items-center justify-center tabular-nums">
+                      {tab.badge > 99 ? '99+' : tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
     </div>
   );
 }
