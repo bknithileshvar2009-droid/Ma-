@@ -171,7 +171,7 @@ export function CelebrationsView({
         recipientUid: kind === 'countdown' || kind === 'milestone' ? '' : recipientUid,
         recipientName:
           kind === 'countdown' || kind === 'milestone'
-            ? 'Whole MA² Circle'
+            ? 'Whole NOVA Circle'
             : recipient?.displayName || 'Friend',
         kind,
         title: title.trim(),
@@ -475,7 +475,7 @@ export function CelebrationsView({
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className="text-[11px] font-mono uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                          {item.kind} • To {item.recipientName || 'MA² Circle'}
+                          {item.kind} • To {item.recipientName || 'NOVA Circle'}
                         </span>
                         <h4 className="font-display text-lg font-bold text-slate-900 dark:text-white mt-0.5">
                           {item.title}

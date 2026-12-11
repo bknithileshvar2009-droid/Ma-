@@ -8,15 +8,20 @@
 }
 
 :root {
-  --ma2-accent: #00a884;
-  --ma2-accent-2: #008069;
-  --ma2-accent-glow: rgba(0, 168, 132, 0.28);
+  --ma2-accent: #3b82f6;
+  --ma2-accent-2: #7c3aed;
+  --ma2-accent-glow: rgba(59, 130, 246, 0.34);
+  --nova-bg-light: #f4f7fc;
+  --nova-surface-light: #ffffff;
+  --nova-bg-dark: #060913;
+  --nova-surface-dark: #0d1324;
+  --nova-elevated-dark: #141c33;
 }
 
 @layer base {
   html {
-    background-color: #f0f2f5;
-    color: #111b21;
+    background-color: var(--nova-bg-light);
+    color: #0f172a;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     color-scheme: light;
@@ -26,8 +31,8 @@
   }
 
   html.dark {
-    background-color: #0b141a;
-    color: #e9edef;
+    background-color: var(--nova-bg-dark);
+    color: #f1f5f9;
     color-scheme: dark;
   }
 
@@ -36,7 +41,7 @@
     height: 100%;
     min-height: 100dvh;
     width: 100%;
-    background-color: #f0f2f5;
+    background-color: var(--nova-bg-light);
     overflow-x: hidden;
     overscroll-behavior-y: none;
   }
@@ -48,7 +53,7 @@
   }
 
   html.dark body {
-    background-color: #0b141a;
+    background-color: var(--nova-bg-dark);
   }
 }
 
@@ -69,16 +74,91 @@
   scrollbar-width: none;
 }
 
+/* NOVA CHAT Conversation Canvas Wallpapers */
 .ma2-chat-bg {
-  background-color: #efeae2;
-  background-image: radial-gradient(rgba(17, 27, 33, 0.055) 1px, transparent 1px);
-  background-size: 20px 20px;
+  background-color: #eef3fb;
+  background-image:
+    radial-gradient(circle at 12% 18%, rgba(59, 130, 246, 0.08), transparent 38%),
+    radial-gradient(circle at 86% 82%, rgba(124, 58, 237, 0.08), transparent 40%),
+    radial-gradient(rgba(15, 23, 42, 0.05) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 22px 22px;
 }
 
 .dark .ma2-chat-bg {
-  background-color: #0b141a;
-  background-image: radial-gradient(rgba(233, 237, 239, 0.04) 1px, transparent 1px);
-  background-size: 22px 22px;
+  background-color: #060913;
+  background-image:
+    radial-gradient(circle at 15% 15%, rgba(37, 99, 235, 0.14), transparent 42%),
+    radial-gradient(circle at 85% 80%, rgba(124, 58, 237, 0.13), transparent 45%),
+    radial-gradient(rgba(148, 163, 184, 0.055) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
+}
+
+.nova-wall-aurora {
+  background-color: #ecf4ff;
+  background-image:
+    linear-gradient(155deg, rgba(56, 189, 248, 0.12) 0%, rgba(139, 92, 246, 0.12) 100%);
+}
+
+.dark .nova-wall-aurora {
+  background-color: #050a18;
+  background-image:
+    radial-gradient(circle at 20% 25%, rgba(14, 165, 233, 0.2), transparent 45%),
+    radial-gradient(circle at 80% 70%, rgba(168, 85, 247, 0.2), transparent 48%);
+}
+
+.nova-wall-grid {
+  background-color: #f1f5f9;
+  background-image:
+    linear-gradient(rgba(37, 99, 235, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(37, 99, 235, 0.06) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.dark .nova-wall-grid {
+  background-color: #070b17;
+  background-image:
+    linear-gradient(rgba(59, 130, 246, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(124, 58, 237, 0.07) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.nova-wall-minimal {
+  background-color: #f8fafc;
+}
+
+.dark .nova-wall-minimal {
+  background-color: #080c18;
+}
+
+.nova-custom-wallpaper {
+  position: relative;
+  background: var(--nova-chat-bg, #060913);
+}
+
+.nova-custom-wallpaper::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: var(--nova-chat-pattern, none);
+  background-size: var(--nova-chat-pattern-size, auto);
+  background-repeat: repeat;
+  z-index: 0;
+}
+
+.nova-custom-wallpaper > * {
+  position: relative;
+  z-index: 1;
+}
+
+.nova-gradient-btn {
+  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 52%, #7c3aed 100%);
+  color: #ffffff;
+  box-shadow: 0 10px 24px -10px rgba(59, 130, 246, 0.65);
+}
+
+.nova-gradient-btn:hover {
+  filter: brightness(1.07);
 }
 
 .ma2-touch-no-select {
@@ -92,44 +172,44 @@
 }
 
 .ma2-glass {
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(241, 245, 249, 0.84) 100%);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.92) 0%, rgba(244, 247, 252, 0.88) 100%);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(15, 23, 42, 0.09);
+  border: 1px solid rgba(15, 23, 42, 0.08);
   box-shadow:
-    0 18px 40px -24px rgba(15, 23, 42, 0.16),
+    0 18px 40px -24px rgba(15, 23, 42, 0.14),
     inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .dark .ma2-glass {
-  background: linear-gradient(155deg, rgba(16, 23, 42, 0.78) 0%, rgba(8, 12, 23, 0.88) 100%);
-  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: linear-gradient(155deg, rgba(16, 24, 46, 0.84) 0%, rgba(9, 14, 28, 0.92) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.13);
   box-shadow:
-    0 20px 50px -24px rgba(0, 0, 0, 0.85),
+    0 20px 50px -24px rgba(0, 0, 0, 0.88),
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .ma2-input {
-  background-color: rgba(255, 255, 255, 0.85);
-  border: 1px solid rgba(15, 23, 42, 0.14);
+  background-color: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(15, 23, 42, 0.13);
   color: #0f172a;
 }
 
 .dark .ma2-input {
-  background-color: rgba(0, 0, 0, 0.42);
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  background-color: rgba(6, 10, 22, 0.68);
+  border: 1px solid rgba(148, 163, 184, 0.18);
   color: #f1f5f9;
 }
 
 .ma2-metallic-text {
-  background: linear-gradient(135deg, #1e293b 0%, #334155 45%, #2563eb 100%);
+  background: linear-gradient(135deg, #1d4ed8 0%, #4f46e5 52%, #7c3aed 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 
 .dark .ma2-metallic-text {
-  background: linear-gradient(135deg, #ffffff 0%, #cbd5e1 45%, #93c5fd 78%, #c4b5fd 100%);
+  background: linear-gradient(135deg, #ffffff 0%, #7dd3fc 42%, #818cf8 74%, #c084fc 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -137,9 +217,9 @@
 
 .ma2-neon-ring {
   box-shadow:
-    0 0 0 1px rgba(59, 130, 246, 0.35),
+    0 0 0 1px rgba(59, 130, 246, 0.42),
     0 0 28px -8px var(--ma2-accent-glow),
-    0 0 48px -18px rgba(139, 92, 246, 0.35);
+    0 0 48px -18px rgba(139, 92, 246, 0.42);
 }
 
 .ma2-3d-tilt {
@@ -293,4 +373,3 @@
     0 0 0 2px rgba(226, 232, 240, 0.7),
     0 0 36px -6px rgba(56, 189, 248, 0.5);
 }
-

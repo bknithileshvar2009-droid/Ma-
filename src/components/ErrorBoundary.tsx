@@ -15,7 +15,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   static getDerivedStateFromError(error: Error): State {
     return {
       hasError: true,
-      message: error?.message || 'An unexpected error occurred in MA².',
+      message: error?.message || 'An unexpected error occurred in NOVA CHAT.',
     };
   }
 
@@ -42,10 +42,10 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white text-sm font-medium transition-colors"
             >
               <RotateCcw className="w-4 h-4" />
-              Reload MA²
+              Reload NOVA CHAT
             </button>
           </div>
         </div>

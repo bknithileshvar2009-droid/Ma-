@@ -1,52 +1,50 @@
 import { useEffect, useState } from 'react';
-import { usePersonalization } from '../lib/personalization';
 import { BrandMark } from './BrandMark';
 
-export function WelcomeSplash() {
-  const { animationIntensity } = usePersonalization();
-  const [visible, setVisible] = useState(() => {
-    try {
-      return !sessionStorage.getItem('ma2_v3_welcomed');
-    } catch {
-      return true;
-    }
-  });
+interface WelcomeSplashProps {
+  displayName?: string;
+  onDone?: () => void;
+}
+
+export function WelcomeSplash({ displayName, onDone }: WelcomeSplashProps) {
+  const [visible, setVisible] = useState(true);
+
+  const dismiss = () => {
+    setVisible(false);
+    onDone?.();
+  };
 
   useEffect(() => {
-    if (!visible) return;
-    const delay = animationIntensity === 'reduced' ? 350 : 900;
     const timer = window.setTimeout(() => {
       setVisible(false);
-      try {
-        sessionStorage.setItem('ma2_v3_welcomed', '1');
-      } catch {
-        // Ignore
-      }
-    }, delay);
+      onDone?.();
+    }, 1050);
     return () => window.clearTimeout(timer);
-  }, [visible, animationIntensity]);
+  }, [onDone]);
 
   if (!visible) return null;
 
   return (
     <div
-      onClick={() => {
-        setVisible(false);
-        try {
-          sessionStorage.setItem('ma2_v3_welcomed', '1');
-        } catch {
-          // Ignore
-        }
-      }}
-      className="fixed inset-0 z-[70] bg-slate-50/95 dark:bg-[#05070D]/95 backdrop-blur-xl flex flex-col items-center justify-center p-6 cursor-pointer transition-opacity duration-300"
+      onClick={dismiss}
+      className="fixed inset-0 z-[100] bg-[#060913] flex flex-col items-center justify-center p-6 cursor-pointer overflow-hidden"
     >
-      <div className="flex flex-col items-center text-center gap-4 max-w-sm">
-        <BrandMark size="lg" animated3d />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_30%_25%,rgba(59,130,246,0.22),transparent_45%),radial-gradient(circle_at_72%_75%,rgba(124,58,237,0.24),transparent_48%)]"
+      />
+      <div className="relative flex flex-col items-center text-center gap-5 ma2-fade-in">
+        <BrandMark size="lg" variant="lockup" animated3d />
         <div className="space-y-1">
-          <h1 className="font-display text-4xl font-bold tracking-tight ma2-metallic-text">MA²</h1>
-          <p className="text-xs font-medium tracking-widest uppercase text-slate-500 dark:text-slate-400">
-            Messaging · Voice · Video
+          <p className="font-display text-lg font-semibold text-white tracking-tight">
+            {displayName ? `Welcome back, ${displayName}` : 'NOVA CHAT'}
           </p>
+          <p className="text-xs font-mono uppercase tracking-[0.2em] text-sky-400/80">
+            Private Messaging · Real-Time Voice &amp; Video
+          </p>
+        </div>
+        <div className="w-36 h-1 rounded-full bg-white/10 overflow-hidden mt-1">
+          <div className="h-full w-2/3 rounded-full bg-gradient-to-r from-sky-400 via-blue-500 to-violet-500 animate-pulse" />
         </div>
       </div>
     </div>

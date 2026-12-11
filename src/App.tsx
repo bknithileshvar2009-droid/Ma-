@@ -25,40 +25,72 @@ import {
   toMillis,
 } from './lib/firebase';
 import { PersonalizationProvider } from './lib/personalization';
+import { dispatchPushActivity, showServiceWorkerNotification } from './hooks/usePushNotifications';
 import type {
+  Announcement,
   AppNotification,
+  AppreciationNote,
+  BucketListItem,
   CallSession,
+  CelebrationItem,
+  CircleEvent,
+  CirclePoll,
+  CircleRoom,
   Conversation,
+  GalleryPost,
   NavSection,
   PlatformSettings,
   Profile,
   StoryItem,
+  StudySession,
+  SuggestionItem,
+  WorkspaceDoc,
+  WorkspaceTask,
 } from './types/ma2';
 import { AmbientBackdrop } from './components/AmbientBackdrop';
 import { AuthGate } from './components/AuthGate';
 import { ChatAppShell } from './components/ChatAppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { WelcomeSplash } from './components/WelcomeSplash';
+import { AnnouncementsView } from './views/AnnouncementsView';
+import { AssistantView } from './views/AssistantView';
+import { CelebrationsView } from './views/CelebrationsView';
 import { ConnectView } from './views/ConnectView';
+import { EncryptedChatView } from './views/EncryptedChatView';
+import { EventsView } from './views/EventsView';
 import { FriendsView } from './views/FriendsView';
+import { GalleryView } from './views/GalleryView';
 import { MessagesView } from './views/MessagesView';
 import { NotificationsView } from './views/NotificationsView';
 import { ProfileView } from './views/ProfileView';
+import { RoomsView } from './views/RoomsView';
 import { SettingsView } from './views/SettingsView';
+import { SocialWallView } from './views/SocialWallView';
 import { StoriesView } from './views/StoriesView';
+import { WorkspaceView } from './views/WorkspaceView';
 
 const SUPPORTED_TABS = new Set<NavSection>([
   'messages',
+  'e2ee',
   'connect',
   'stories',
   'friends',
   'settings',
   'profile',
   'notifications',
+  'rooms',
+  'assistant',
+  'events',
+  'community',
+  'announcements',
+  'celebrations',
+  'workspace',
+  'gallery',
 ]);
 
-function Ma2App() {
+function NovaChatApp() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -67,15 +99,30 @@ function Ma2App() {
 
   const [activeTab, setActiveTab] = useState<NavSection>('messages');
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [e2eeInConversation, setE2eeInConversation] = useState(false);
   const [pendingCallId, setPendingCallId] = useState<string | null>(null);
 
-  // Focused real-time collections for messaging, calling, status & directory
+  // Core real-time collections for messaging, calling, stories & directory
   const [friends, setFriends] = useState<Profile[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [stories, setStories] = useState<StoryItem[]>([]);
   const [calls, setCalls] = useState<CallSession[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
+
+  // On-demand NOVA Hub collections
+  const [rooms, setRooms] = useState<CircleRoom[]>([]);
+  const [events, setEvents] = useState<CircleEvent[]>([]);
+  const [polls, setPolls] = useState<CirclePoll[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [celebrations, setCelebrations] = useState<CelebrationItem[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceDoc[]>([]);
+  const [workspaceTasks, setWorkspaceTasks] = useState<WorkspaceTask[]>([]);
+  const [posts, setPosts] = useState<GalleryPost[]>([]);
+  const [appreciations, setAppreciations] = useState<AppreciationNote[]>([]);
+  const [suggestions, setSuggestions] = useState<SuggestionItem[]>([]);
+  const [bucketList, setBucketList] = useState<BucketListItem[]>([]);
+  const [studySessions, setStudySessions] = useState<StudySession[]>([]);
 
   const [dismissedCallIds, setDismissedCallIds] = useState<string[]>([]);
   const [liveCallId, setLiveCallId] = useState<string | null>(null);
@@ -88,6 +135,66 @@ function Ma2App() {
     if (safeTab !== 'connect') setLastNonConnectTab(safeTab);
     setActiveTab(safeTab);
   };
+
+  // Deep-link URL query parameters & Service Worker notification click routing
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab') as NavSection | null;
+    const convParam = params.get('conv');
+    const callParam = params.get('call');
+
+    if (tabParam && SUPPORTED_TABS.has(tabParam)) {
+      if (tabParam !== 'connect') setLastNonConnectTab(tabParam);
+      setActiveTab(tabParam);
+    }
+    if (convParam) {
+      setActiveConversationId(convParam);
+      setActiveTab('messages');
+    }
+    if (callParam) {
+      setPendingCallId(callParam);
+      setActiveTab('connect');
+    }
+
+    if (tabParam || convParam || callParam) {
+      try {
+        window.history.replaceState({}, '', window.location.pathname);
+      } catch {
+        // Ignore history restrictions in sandboxed environments
+      }
+    }
+
+    if (!('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as {
+        type?: string;
+        tab?: NavSection;
+        conversationId?: string;
+        callId?: string;
+      };
+      if (data?.type !== 'NOVA_NAVIGATE' && data?.type !== 'MA2_NAVIGATE') return;
+      if (data.callId) {
+        setPendingCallId(data.callId);
+        setActiveTab('connect');
+        return;
+      }
+      if (data.conversationId) {
+        setActiveConversationId(data.conversationId);
+        setActiveTab('messages');
+        return;
+      }
+      if (data.tab && SUPPORTED_TABS.has(data.tab)) {
+        if (data.tab !== 'connect') setLastNonConnectTab(data.tab);
+        setActiveTab(data.tab);
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, []);
 
   // 1. Auth readiness gate
   useEffect(() => {
@@ -245,14 +352,23 @@ function Ma2App() {
     hasAdminDoc,
   ]);
 
-  // 3. Online/offline presence
+  // 3. Online/offline presence (respects NOVA CHAT privacy setting)
   useEffect(() => {
     if (!isAccountActive || !profile) return;
     const ref = doc(db, 'profiles', profile.uid);
 
+    const isOnlineAllowed = () => {
+      try {
+        return window.localStorage.getItem(`novachat_privacy_online_${profile.uid}`) !== 'false';
+      } catch {
+        return true;
+      }
+    };
+
     const setOnline = (online: boolean) => {
+      const effectiveOnline = online && isOnlineAllowed();
       void updateDoc(ref, {
-        isOnline: online,
+        isOnline: effectiveOnline,
         lastActiveAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       }).catch(() => {});
@@ -260,7 +376,7 @@ function Ma2App() {
 
     setOnline(true);
 
-    const sessionKey = `ma2_login_logged_${profile.uid}`;
+    const sessionKey = `novachat_login_logged_${profile.uid}`;
     let alreadyLogged = false;
     try {
       alreadyLogged = sessionStorage.getItem(sessionKey) === '1';
@@ -298,13 +414,13 @@ function Ma2App() {
     };
   }, [isAccountActive, profile?.uid]);
 
-  // 4. Core real-time messaging subscriptions (only what the app actually uses)
+  // 4. Core real-time messaging subscriptions
   useEffect(() => {
     if (!isAccountActive || !profile) return;
 
     const unsubs: (() => void)[] = [];
 
-    // Public people directory (includes both 'approved' and 'pending' active public accounts)
+    // People directory (includes both 'approved' and 'pending' active public accounts)
     unsubs.push(
       onSnapshot(
         query(collection(db, 'profiles'), where('status', 'in', ['approved', 'pending']), limit(150)),
@@ -332,7 +448,7 @@ function Ma2App() {
       ),
     );
 
-    // Notifications targeted to current user + browser notification alerts
+    // Notifications targeted to current user + foreground browser notification alerts
     unsubs.push(
       onSnapshot(
         query(collection(db, 'notifications'), where('recipientUid', '==', profile.uid), limit(80)),
@@ -352,18 +468,22 @@ function Ma2App() {
             }
             if (
               newlyArrived.length > 0 &&
+              typeof document !== 'undefined' &&
+              document.visibilityState !== 'visible' &&
               typeof Notification !== 'undefined' &&
               Notification.permission === 'granted'
             ) {
               const latest = newlyArrived[0];
-              try {
-                new Notification(latest.title, {
-                  body: latest.body,
-                  icon: '/pwa-192x192.png',
-                });
-              } catch {
-                // Ignore unsupported Notification calls
-              }
+              const notifTab: NavSection =
+                latest.linkTab && SUPPORTED_TABS.has(latest.linkTab as NavSection)
+                  ? (latest.linkTab as NavSection)
+                  : 'notifications';
+              void showServiceWorkerNotification({
+                title: latest.title || 'NOVA CHAT',
+                body: latest.body,
+                tab: notifTab,
+                tag: `novachat-notif-${latest.id}`,
+              });
             }
           }
 
@@ -406,8 +526,158 @@ function Ma2App() {
     };
   }, [isAccountActive, profile?.uid, isAdmin]);
 
+  // 5. On-demand NOVA Hub subscriptions (loaded cleanly when user opens a NOVA Hub screen)
+  useEffect(() => {
+    if (!isAccountActive || !profile) return;
+    const unsubs: (() => void)[] = [];
+
+    if (activeTab === 'rooms') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'rooms'), orderBy('createdAt', 'desc'), limit(50)),
+          (snap) =>
+            setRooms(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CircleRoom, 'id'>) }))),
+          () => {},
+        ),
+      );
+    }
+
+    if (activeTab === 'events' || activeTab === 'celebrations' || activeTab === 'assistant') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'events'), orderBy('createdAt', 'desc'), limit(50)),
+          (snap) =>
+            setEvents(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CircleEvent, 'id'>) })),
+            ),
+          () => {},
+        ),
+      );
+    }
+
+    if (activeTab === 'events' || activeTab === 'community') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'polls'), orderBy('createdAt', 'desc'), limit(40)),
+          (snap) =>
+            setPolls(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CirclePoll, 'id'>) }))),
+          () => {},
+        ),
+      );
+    }
+
+    if (activeTab === 'announcements' || activeTab === 'assistant') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(40)),
+          (snap) =>
+            setAnnouncements(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Announcement, 'id'>) })),
+            ),
+          () => {},
+        ),
+      );
+    }
+
+    if (activeTab === 'celebrations') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'celebrations'), orderBy('createdAt', 'desc'), limit(40)),
+          (snap) =>
+            setCelebrations(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CelebrationItem, 'id'>) })),
+            ),
+          () => {},
+        ),
+      );
+    }
+
+    if (activeTab === 'workspace' || activeTab === 'assistant') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'workspaces'), orderBy('updatedAt', 'desc'), limit(40)),
+          (snap) =>
+            setWorkspaces(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WorkspaceDoc, 'id'>) })),
+            ),
+          () => {},
+        ),
+      );
+    }
+
+    if (activeTab === 'workspace') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'workspace_tasks'), orderBy('createdAt', 'desc'), limit(80)),
+          (snap) =>
+            setWorkspaceTasks(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WorkspaceTask, 'id'>) })),
+            ),
+          () => {},
+        ),
+      );
+    }
+
+    if (activeTab === 'gallery' || activeTab === 'community' || activeTab === 'assistant' || activeTab === 'profile') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(50)),
+          (snap) =>
+            setPosts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GalleryPost, 'id'>) }))),
+          () => {},
+        ),
+      );
+    }
+
+    if (activeTab === 'community') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'appreciations'), orderBy('createdAt', 'desc'), limit(40)),
+          (snap) =>
+            setAppreciations(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AppreciationNote, 'id'>) })),
+            ),
+          () => {},
+        ),
+        onSnapshot(
+          query(collection(db, 'suggestions'), orderBy('createdAt', 'desc'), limit(40)),
+          (snap) =>
+            setSuggestions(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SuggestionItem, 'id'>) })),
+            ),
+          () => {},
+        ),
+        onSnapshot(
+          query(collection(db, 'bucket_list'), orderBy('createdAt', 'desc'), limit(40)),
+          (snap) =>
+            setBucketList(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BucketListItem, 'id'>) })),
+            ),
+          () => {},
+        ),
+        onSnapshot(
+          query(collection(db, 'study_sessions'), orderBy('createdAt', 'desc'), limit(40)),
+          (snap) =>
+            setStudySessions(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudySession, 'id'>) })),
+            ),
+          () => {},
+        ),
+      );
+    }
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [isAccountActive, profile?.uid, activeTab]);
+
   const unreadMessages = useMemo(
     () => notifications.filter((n) => !n.read && n.type === 'message').length,
+    [notifications],
+  );
+
+  const unreadAlerts = useMemo(
+    () => notifications.filter((n) => !n.read).length,
     [notifications],
   );
 
@@ -533,7 +803,7 @@ function Ma2App() {
           senderUid: profile.uid,
           type: 'call',
           title: `Incoming ${callType} call`,
-          body: `${profile.displayName} is calling you`,
+          body: `${profile.displayName} is calling you on NOVA CHAT`,
           linkTab: 'connect',
           read: false,
           createdAt: now,
@@ -541,6 +811,18 @@ function Ma2App() {
       });
 
       await batch.commit();
+
+      if (cleanInvitees.length > 0) {
+        void dispatchPushActivity({
+          recipientUids: cleanInvitees,
+          title: `Incoming ${callType === 'video' ? 'video' : 'voice'} call`,
+          body: `${profile.displayName} is calling you on NOVA CHAT`,
+          tab: 'connect',
+          category: 'incoming_call',
+          callId,
+        });
+      }
+
       setPendingCallId(callId);
       setActiveTab('connect');
     } catch (err) {
@@ -561,6 +843,17 @@ function Ma2App() {
         endedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       }).catch(() => {});
+
+      if (profile && targetCall.hostUid && targetCall.hostUid !== profile.uid) {
+        const isVideo = targetCall.callType === 'video';
+        void dispatchPushActivity({
+          recipientUids: [targetCall.hostUid],
+          title: isVideo ? 'Missed video call' : 'Missed voice call',
+          body: `${profile.displayName} could not answer your ${isVideo ? 'video' : 'voice'} call`,
+          tab: 'connect',
+          category: isVideo ? 'missed_video_call' : 'missed_voice_call',
+        });
+      }
     }
   };
 
@@ -568,6 +861,7 @@ function Ma2App() {
     <PersonalizationProvider profile={profile}>
       <WelcomeSplash />
       <OfflineIndicator />
+      <PWAUpdateBanner />
       {!isAccountActive || !profile ? (
         <div className="min-h-screen relative">
           <AmbientBackdrop />
@@ -582,13 +876,17 @@ function Ma2App() {
           />
         </div>
       ) : (
-        <div className="h-[100dvh] w-full overflow-hidden relative bg-[#F0F2F5] dark:bg-[#0B141A]">
+        <div className="h-[100dvh] w-full overflow-hidden relative bg-[#F4F7FC] dark:bg-[#060913]">
           <ChatAppShell
             currentUser={profile}
             activeTab={activeTab}
             onSelectTab={navigateTo}
             unreadMessages={unreadMessages}
-            inConversation={activeTab === 'messages' && activeConversationId !== null}
+            unreadAlerts={unreadAlerts}
+            inConversation={
+              (activeTab === 'messages' && activeConversationId !== null) ||
+              (activeTab === 'e2ee' && e2eeInConversation)
+            }
             incomingCall={incomingCall}
             incomingCallerAvatar={
               incomingCall
@@ -613,6 +911,15 @@ function Ma2App() {
               />
             )}
 
+            {activeTab === 'e2ee' && firebaseUser && (
+              <EncryptedChatView
+                firebaseUser={firebaseUser}
+                displayName={profile.displayName}
+                photoURL={profile.avatarUrl}
+                onConversationOpenChange={setE2eeInConversation}
+              />
+            )}
+
             {activeTab === 'stories' && (
               <StoriesView
                 currentUser={profile}
@@ -627,8 +934,94 @@ function Ma2App() {
               <FriendsView
                 currentUser={profile}
                 friends={friends}
+                notifications={notifications}
                 onStartDirectChat={handleStartDirectChat}
                 onStartCall={handleStartCallShortcut}
+                onNavigate={navigateTo}
+              />
+            )}
+
+            {activeTab === 'rooms' && (
+              <RoomsView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                rooms={rooms}
+                settings={settings}
+              />
+            )}
+
+            {activeTab === 'assistant' && (
+              <AssistantView
+                currentUser={profile}
+                announcements={announcements}
+                posts={posts}
+                events={events}
+                workspaces={workspaces}
+              />
+            )}
+
+            {activeTab === 'events' && (
+              <EventsView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                events={events}
+                polls={polls}
+                settings={settings}
+              />
+            )}
+
+            {activeTab === 'community' && (
+              <SocialWallView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                appreciations={appreciations}
+                suggestions={suggestions}
+                bucketList={bucketList}
+                polls={polls}
+                posts={posts}
+                studySessions={studySessions}
+              />
+            )}
+
+            {activeTab === 'announcements' && (
+              <AnnouncementsView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                announcements={announcements}
+              />
+            )}
+
+            {activeTab === 'celebrations' && (
+              <CelebrationsView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                celebrations={celebrations}
+                events={events}
+              />
+            )}
+
+            {activeTab === 'workspace' && (
+              <WorkspaceView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                workspaces={workspaces}
+                tasks={workspaceTasks}
+              />
+            )}
+
+            {activeTab === 'gallery' && (
+              <GalleryView
+                currentUser={profile}
+                isAdmin={isAdmin}
+                friends={friends}
+                posts={posts}
+                settings={settings}
               />
             )}
 
@@ -638,10 +1031,10 @@ function Ma2App() {
               <ProfileView
                 profile={profile}
                 friends={friends}
-                posts={[]}
-                events={[]}
+                posts={posts}
+                events={events}
                 gameScores={[]}
-                studySessions={[]}
+                studySessions={studySessions}
                 onNavigate={navigateTo}
               />
             )}
@@ -657,8 +1050,8 @@ function Ma2App() {
               className={
                 activeTab === 'connect'
                   ? liveCallId !== null
-                    ? 'fixed inset-0 md:left-[64px] z-50 overflow-hidden bg-[#0B141A]'
-                    : 'fixed inset-x-0 top-14 bottom-16 md:top-0 md:bottom-0 md:left-[64px] z-20 overflow-y-auto px-3 sm:px-6 py-4 bg-[#F0F2F5] dark:bg-[#0B141A]'
+                    ? 'fixed inset-0 md:left-[64px] z-50 overflow-hidden bg-[#060913]'
+                    : 'fixed inset-x-0 top-14 bottom-16 md:top-0 md:bottom-0 md:left-[64px] z-20 overflow-y-auto px-3 sm:px-6 py-4 bg-[#F4F7FC] dark:bg-[#060913]'
                   : 'contents'
               }
             >
@@ -695,7 +1088,7 @@ function Ma2App() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <Ma2App />
+      <NovaChatApp />
     </ErrorBoundary>
   );
 }

@@ -22,21 +22,29 @@ import {
   Bell,
   BellOff,
   CheckCircle2,
+  EyeOff,
   KeyRound,
   LogOut,
-  MousePointer2,
+  Moon,
   Palette,
+  RefreshCw,
   Send,
+  Shield,
   ShieldAlert,
   Smartphone,
   Sparkles,
   Sun,
   Trash2,
+  Volume2,
 } from 'lucide-react';
 import { OperationType, auth, db, handleFirestoreError, makeSafeId } from '../lib/firebase';
 import { usePersonalization } from '../lib/personalization';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import {
+  type NotificationPrefs,
+  type PushCategoryKey,
+  loadNotificationPrefs,
+  saveNotificationPrefs,
   showServiceWorkerNotification,
   usePushNotifications,
 } from '../hooks/usePushNotifications';
@@ -49,30 +57,55 @@ import type {
   WallpaperPreset,
 } from '../types/ma2';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { WallpaperCustomizer } from '../components/WallpaperCustomizer';
 
 interface SettingsViewProps {
   profile: Profile;
 }
 
+const PUSH_CATEGORY_LIST: Array<{ key: PushCategoryKey; label: string }> = [
+  { key: 'private_message', label: 'New Private Messages' },
+  { key: 'group_message', label: 'New Group Messages' },
+  { key: 'incoming_call', label: 'Incoming Call Alerts' },
+  { key: 'missed_voice_call', label: 'Missed Voice Calls' },
+  { key: 'missed_video_call', label: 'Missed Video Calls' },
+  { key: 'friend_request', label: 'Friend Requests' },
+  { key: 'friend_accepted', label: 'Friend Request Accepted' },
+  { key: 'group_invite', label: 'Group Invitations' },
+  { key: 'group_announcement', label: 'Group Announcements' },
+  { key: 'event_reminder', label: 'Event Reminders' },
+  { key: 'mention', label: 'Mentions (@you)' },
+  { key: 'admin_announcement', label: 'Admin Announcements' },
+];
+
 export function SettingsView({ profile }: SettingsViewProps) {
   const {
     theme,
     accentColor,
-    wallpaper,
     animationIntensity,
-    customCursor,
     setTheme,
     setAccentColor,
-    setWallpaper,
     setAnimationIntensity,
-    setCustomCursor,
   } = usePersonalization();
 
-  const [notifyMessages, setNotifyMessages] = useState(profile.notifyMessages);
-  const [notifyAnnouncements, setNotifyAnnouncements] = useState(profile.notifyAnnouncements);
-  const [notifyEvents, setNotifyEvents] = useState(profile.notifyEvents);
-  const [notifyComments, setNotifyComments] = useState(profile.notifyComments);
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(() =>
+    loadNotificationPrefs(profile.uid),
+  );
   const [visibility, setVisibility] = useState<ProfileVisibility>(profile.profileVisibility);
+  const [showOnlineStatus, setShowOnlineStatus] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(`novachat_privacy_online_${profile.uid}`) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [sendReadReceipts, setSendReadReceipts] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(`novachat_privacy_receipts_${profile.uid}`) !== 'false';
+    } catch {
+      return true;
+    }
+  });
 
   const pwa = usePWAInstall();
   const push = usePushNotifications(profile.uid);
@@ -88,6 +121,7 @@ export function SettingsView({ profile }: SettingsViewProps) {
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -95,6 +129,11 @@ export function SettingsView({ profile }: SettingsViewProps) {
   const usesPasswordProvider = Boolean(
     auth.currentUser?.providerData.some((p) => p.providerId === 'password'),
   );
+
+  // Sync saved notification preferences to server on open
+  useEffect(() => {
+    void saveNotificationPrefs(profile.uid, notifPrefs);
+  }, [profile.uid]);
 
   useEffect(() => {
     const q = query(
@@ -124,6 +163,29 @@ export function SettingsView({ profile }: SettingsViewProps) {
     );
     return unsub;
   }, [profile.uid]);
+
+  const updateNotifPrefs = (updater: (prev: NotificationPrefs) => NotificationPrefs) => {
+    setNotifPrefs((prev) => {
+      const next = updater(prev);
+      void saveNotificationPrefs(profile.uid, next);
+      return next;
+    });
+  };
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    setNotice('');
+    try {
+      const hasUpdate = await pwa.checkForUpdates();
+      setNotice(
+        hasUpdate
+          ? 'An update is ready! Tap Update in the top banner to refresh.'
+          : `NOVA CHAT v${pwa.appVersion} is up to date.`,
+      );
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const handleCreateReminder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -162,7 +224,7 @@ export function SettingsView({ profile }: SettingsViewProps) {
           body: JSON.stringify({
             id: reminderId,
             title: cleanTitle,
-            body: cleanBody || 'Tap to open inside MA².',
+            body: cleanBody || 'Tap to open inside NOVA CHAT.',
             targetTab: remTab,
             delayMs,
           }),
@@ -172,18 +234,18 @@ export function SettingsView({ profile }: SettingsViewProps) {
       if (delayMs === 0 && push.permission === 'granted') {
         await showServiceWorkerNotification({
           title: `Reminder: ${cleanTitle}`,
-          body: cleanBody || 'Tap to open inside MA².',
+          body: cleanBody || 'Tap to open inside NOVA CHAT.',
           tab: remTab,
-          tag: `ma2-rem-${reminderId}`,
+          tag: `novachat-rem-${reminderId}`,
         });
       } else if (delayMs > 0 && delayMs <= 3600 * 1000) {
         window.setTimeout(() => {
           if (Notification.permission === 'granted') {
             void showServiceWorkerNotification({
               title: `Reminder: ${cleanTitle}`,
-              body: cleanBody || 'Tap to open inside MA².',
+              body: cleanBody || 'Tap to open inside NOVA CHAT.',
               tab: remTab,
-              tag: `ma2-rem-${reminderId}`,
+              tag: `novachat-rem-${reminderId}`,
             });
           }
           void updateDoc(doc(db, 'personal_reminders', reminderId), {
@@ -215,20 +277,34 @@ export function SettingsView({ profile }: SettingsViewProps) {
     }
   };
 
-  const savePreferences = async () => {
+  const saveAllPreferences = async () => {
     setBusy(true);
     setNotice('');
     setError('');
     try {
+      await saveNotificationPrefs(profile.uid, notifPrefs);
+      try {
+        window.localStorage.setItem(
+          `novachat_privacy_online_${profile.uid}`,
+          String(showOnlineStatus),
+        );
+        window.localStorage.setItem(
+          `novachat_privacy_receipts_${profile.uid}`,
+          String(sendReadReceipts),
+        );
+      } catch {
+        // ignore
+      }
       await updateDoc(doc(db, 'profiles', profile.uid), {
-        notifyMessages,
-        notifyAnnouncements,
-        notifyEvents,
-        notifyComments,
+        notifyMessages: notifPrefs.enabled && (notifPrefs.categories.private_message || notifPrefs.categories.group_message),
+        notifyAnnouncements: notifPrefs.enabled && (notifPrefs.categories.group_announcement || notifPrefs.categories.admin_announcement),
+        notifyEvents: notifPrefs.enabled && notifPrefs.categories.event_reminder,
+        notifyComments: notifPrefs.enabled && notifPrefs.categories.mention,
         profileVisibility: visibility,
+        isOnline: showOnlineStatus,
         updatedAt: serverTimestamp(),
       });
-      setNotice('Notification and privacy preferences saved.');
+      setNotice('NOVA CHAT notification and privacy preferences saved.');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `profiles/${profile.uid}`);
     } finally {
@@ -302,7 +378,7 @@ export function SettingsView({ profile }: SettingsViewProps) {
         </div>
       )}
 
-      {/* Installation & Push Status Dashboard */}
+      {/* Installable PWA & Real Web Push Dashboard */}
       <section className="ma2-glass rounded-3xl p-6 space-y-5 border border-blue-500/20">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -311,43 +387,43 @@ export function SettingsView({ profile }: SettingsViewProps) {
             </div>
             <div>
               <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-                MA² App Installation &amp; Push Dashboard
+                NOVA CHAT App &amp; Web Push
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Standalone PWA status, VAPID push subscription, and device diagnostics
+                Direct PWA install without Play Store, VAPID push alerts &amp; updates
               </p>
             </div>
           </div>
           <span className="font-mono text-[11px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-100/80 dark:bg-white/5 text-slate-700 dark:text-slate-300">
-            App v{pwa.appVersion}
+            v{pwa.appVersion}
           </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100/70 dark:bg-black/30 p-3.5 space-y-1">
             <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              App Installation
+              PWA Mode
             </p>
             <p
               className={`text-sm font-semibold ${
                 pwa.isInstalled
                   ? 'text-emerald-600 dark:text-emerald-400'
-                  : 'text-blue-600 dark:text-blue-300'
+                  : 'text-blue-600 dark:text-sky-400'
               }`}
             >
               {pwa.isInstalled
                 ? 'Installed (Standalone)'
                 : pwa.canInstallNative
-                  ? 'Ready for 1-Tap Install'
+                  ? 'Ready to Install'
                   : pwa.isIOS
-                    ? 'iOS Safari Add to Home'
-                    : 'Web Browser Mode'}
+                    ? 'iOS Add to Home'
+                    : 'Web Browser'}
             </p>
           </div>
 
           <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100/70 dark:bg-black/30 p-3.5 space-y-1">
             <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Notification Permission
+              Permission
             </p>
             <p
               className={`text-sm font-semibold capitalize ${
@@ -364,7 +440,7 @@ export function SettingsView({ profile }: SettingsViewProps) {
 
           <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100/70 dark:bg-black/30 p-3.5 space-y-1">
             <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Push Subscription
+              Push Delivery
             </p>
             <p
               className={`text-sm font-semibold ${
@@ -374,9 +450,9 @@ export function SettingsView({ profile }: SettingsViewProps) {
               }`}
             >
               {push.subscribed
-                ? `Subscribed (${Math.max(1, push.backendDeviceCount)} device)`
+                ? `Active (${Math.max(1, push.backendDeviceCount)} device)`
                 : push.vapidConfigured === false
-                  ? 'Awaiting Server VAPID Keys'
+                  ? 'Awaiting VAPID Keys'
                   : 'Not Subscribed'}
             </p>
           </div>
@@ -384,21 +460,26 @@ export function SettingsView({ profile }: SettingsViewProps) {
 
         {push.vapidConfigured === false && (
           <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
-            <strong>Backend Web Push setup needed:</strong> Add{' '}
+            <strong>Server VAPID setup required for background push:</strong> Configure{' '}
             <code className="font-mono">VAPID_PUBLIC_KEY</code> and{' '}
-            <code className="font-mono">VAPID_PRIVATE_KEY</code> in AI Studio Secrets (generated via{' '}
-            <code className="font-mono">npx web-push generate-vapid-keys</code>) to enable background
-            push delivery while MA² is closed.
+            <code className="font-mono">VAPID_PRIVATE_KEY</code> in server environment variables
+            (generated via <code className="font-mono">npx web-push generate-vapid-keys</code>).
           </div>
         )}
 
         {push.isIOS && !push.isStandalone && (
           <div className="rounded-xl border border-blue-500/30 bg-blue-600/10 p-3 text-xs text-blue-800 dark:text-blue-200 leading-relaxed">
-            <strong>iPhone / iPad Push Requirement:</strong> On iOS Safari, tap{' '}
-            <strong>Share → Add to Home Screen</strong> first, then open MA² from your Home Screen
-            to enable Web Push notifications (iOS 16.4+).
+            <strong>iOS Home Screen Requirement:</strong> On iPhone/iPad, tap{' '}
+            <strong>Share → Add to Home Screen</strong> first, then open the installed NOVA CHAT app
+            for iOS 16.4+ Web Push support.
           </div>
         )}
+
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+          Note: Web Push delivers background alerts when supported by your OS/browser. Standard Web
+          Push cannot guarantee native full-screen incoming call ringing if the browser or PWA has
+          been force-closed by the OS.
+        </p>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <PWAInstallButton showInstalledStatus />
@@ -408,10 +489,10 @@ export function SettingsView({ profile }: SettingsViewProps) {
               type="button"
               disabled={push.busy || push.permission === 'unsupported'}
               onClick={() => void push.enableNotifications()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:brightness-110 disabled:opacity-50 text-white text-xs font-semibold transition-all"
             >
               <Bell className="w-3.5 h-3.5" />
-              {push.busy ? 'Enabling...' : 'Enable Notifications'}
+              {push.busy ? 'Enabling...' : 'Enable Push Alerts'}
             </button>
           ) : (
             <>
@@ -419,7 +500,7 @@ export function SettingsView({ profile }: SettingsViewProps) {
                 type="button"
                 disabled={push.busy}
                 onClick={() => void push.sendTestPush()}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:brightness-110 disabled:opacity-50 text-white text-xs font-semibold transition-all"
               >
                 <Send className="w-3.5 h-3.5" />
                 Send Test Push
@@ -431,65 +512,311 @@ export function SettingsView({ profile }: SettingsViewProps) {
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-200 text-xs font-medium transition-colors"
               >
                 <BellOff className="w-3.5 h-3.5" />
-                Unsubscribe Push
+                Unsubscribe
               </button>
             </>
           )}
+
+          <button
+            type="button"
+            disabled={checkingUpdate}
+            onClick={() => void handleCheckUpdates()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 text-xs font-medium text-slate-700 dark:text-slate-200"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+            Check for Updates
+          </button>
         </div>
+
+        {/* Registered Push Devices */}
+        {push.devices.length > 0 && (
+          <div className="pt-2 border-t border-slate-200 dark:border-white/10 space-y-2">
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Active Push Devices ({push.devices.length})
+            </p>
+            <div className="space-y-1.5">
+              {push.devices.map((dev) => (
+                <div
+                  key={dev.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/60 dark:bg-black/25 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium text-slate-900 dark:text-white truncate">
+                      {dev.deviceLabel} · <span className="font-mono text-[11px]">{dev.platform}</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Updated {new Date(dev.updatedAt).toLocaleString()}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void push.removeDevice(dev.id)}
+                    aria-label="Remove device"
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
-      {/* Personalization Suite (§16) */}
+      {/* Granular Notification Controls (12 Types + Sound + Vibration + Quiet Hours + Preview Privacy) */}
       <section className="ma2-glass rounded-3xl p-6 space-y-5">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Palette className="w-4 h-4 text-blue-500" />
-            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-              MA² Personalization Studio
-            </h2>
+            <Bell className="w-4 h-4 text-blue-500" />
+            <div>
+              <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                Notification Controls
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Fine-tune alerts, quiet hours, sound, vibration, and lock-screen privacy.
+              </p>
+            </div>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-white cursor-pointer">
+            <span>All Alerts</span>
+            <input
+              type="checkbox"
+              checked={notifPrefs.enabled}
+              onChange={(e) =>
+                updateNotifPrefs((p) => ({ ...p, enabled: e.target.checked }))
+              }
+              className="w-4 h-4 accent-blue-600"
+            />
+          </label>
+        </div>
+
+        {/* Sound, Vibration & Preview Privacy */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <label className="p-3 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100/60 dark:bg-black/25 flex items-center justify-between gap-2 text-xs cursor-pointer">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+              <Volume2 className="w-3.5 h-3.5 text-blue-500" />
+              Sound
+            </span>
+            <input
+              type="checkbox"
+              checked={notifPrefs.sound}
+              onChange={(e) => updateNotifPrefs((p) => ({ ...p, sound: e.target.checked }))}
+              className="w-4 h-4 accent-blue-600"
+            />
+          </label>
+
+          <label className="p-3 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100/60 dark:bg-black/25 flex items-center justify-between gap-2 text-xs cursor-pointer">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+              <Smartphone className="w-3.5 h-3.5 text-violet-500" />
+              Vibration
+            </span>
+            <input
+              type="checkbox"
+              checked={notifPrefs.vibration}
+              onChange={(e) => updateNotifPrefs((p) => ({ ...p, vibration: e.target.checked }))}
+              className="w-4 h-4 accent-blue-600"
+            />
+          </label>
+
+          <label className="p-3 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100/60 dark:bg-black/25 flex items-center justify-between gap-2 text-xs cursor-pointer">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+              <EyeOff className="w-3.5 h-3.5 text-sky-500" />
+              Hide Previews
+            </span>
+            <input
+              type="checkbox"
+              checked={notifPrefs.previewPrivacy}
+              onChange={(e) =>
+                updateNotifPrefs((p) => ({ ...p, previewPrivacy: e.target.checked }))
+              }
+              className="w-4 h-4 accent-blue-600"
+            />
+          </label>
+        </div>
+
+        {/* Quiet Hours */}
+        <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100/60 dark:bg-black/25 space-y-3">
+          <label className="flex items-center justify-between gap-3 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+            <span className="inline-flex items-center gap-2">
+              <Moon className="w-3.5 h-3.5 text-violet-400" />
+              Quiet Hours (mute non-call alerts during sleep hours)
+            </span>
+            <input
+              type="checkbox"
+              checked={notifPrefs.quietHoursEnabled}
+              onChange={(e) =>
+                updateNotifPrefs((p) => ({ ...p, quietHoursEnabled: e.target.checked }))
+              }
+              className="w-4 h-4 accent-violet-600"
+            />
+          </label>
+          {notifPrefs.quietHoursEnabled && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Start</label>
+                <input
+                  type="time"
+                  value={notifPrefs.quietHoursStart}
+                  onChange={(e) =>
+                    updateNotifPrefs((p) => ({ ...p, quietHoursStart: e.target.value }))
+                  }
+                  className="w-full px-3 py-1.5 rounded-xl ma2-input text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">End</label>
+                <input
+                  type="time"
+                  value={notifPrefs.quietHoursEnd}
+                  onChange={(e) =>
+                    updateNotifPrefs((p) => ({ ...p, quietHoursEnd: e.target.value }))
+                  }
+                  className="w-full px-3 py-1.5 rounded-xl ma2-input text-xs"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 12 Notification Type Toggles */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 divide-y sm:divide-y-0 divide-slate-200 dark:divide-white/10">
+          {PUSH_CATEGORY_LIST.map((item) => (
+            <label
+              key={item.key}
+              className="py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm text-slate-700 dark:text-slate-200 cursor-pointer border-b border-slate-200/70 dark:border-white/[0.06]"
+            >
+              <span>{item.label}</span>
+              <input
+                type="checkbox"
+                disabled={!notifPrefs.enabled}
+                checked={notifPrefs.categories[item.key]}
+                onChange={(e) =>
+                  updateNotifPrefs((p) => ({
+                    ...p,
+                    categories: { ...p.categories, [item.key]: e.target.checked },
+                  }))
+                }
+                className="w-4 h-4 accent-blue-600"
+              />
+            </label>
+          ))}
+        </div>
+
+        {/* Privacy Controls */}
+        <div className="pt-2 space-y-3 border-t border-slate-200 dark:border-white/10">
+          <div className="flex items-center gap-2">
+            <Shield className="w-4 h-4 text-sky-500" />
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Privacy &amp; Visibility
+            </h3>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <label className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/60 dark:bg-black/25 flex items-center justify-between gap-2 text-xs cursor-pointer">
+              <span className="text-slate-700 dark:text-slate-200">Show Online &amp; Last Seen</span>
+              <input
+                type="checkbox"
+                checked={showOnlineStatus}
+                onChange={(e) => setShowOnlineStatus(e.target.checked)}
+                className="w-4 h-4 accent-blue-600"
+              />
+            </label>
+
+            <label className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/60 dark:bg-black/25 flex items-center justify-between gap-2 text-xs cursor-pointer">
+              <span className="text-slate-700 dark:text-slate-200">Send Read Receipts</span>
+              <input
+                type="checkbox"
+                checked={sendReadReceipts}
+                onChange={(e) => setSendReadReceipts(e.target.checked)}
+                className="w-4 h-4 accent-blue-600"
+              />
+            </label>
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setVisibility('circle')}
+              className={`flex-1 py-2 rounded-xl border text-xs font-medium ${
+                visibility === 'circle'
+                  ? 'bg-blue-600/20 border-blue-500/40 text-slate-900 dark:text-white'
+                  : 'bg-slate-100/70 dark:bg-black/30 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Show Bio to Friends
+            </button>
+            <button
+              type="button"
+              onClick={() => setVisibility('minimal')}
+              className={`flex-1 py-2 rounded-xl border text-xs font-medium ${
+                visibility === 'minimal'
+                  ? 'bg-blue-600/20 border-blue-500/40 text-slate-900 dark:text-white'
+                  : 'bg-slate-100/70 dark:bg-black/30 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Minimal Bio Mode
+            </button>
           </div>
         </div>
 
-        {/* Light / Dark Theme */}
+        <button
+          type="button"
+          onClick={() => void saveAllPreferences()}
+          disabled={busy}
+          className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:brightness-110 text-white text-xs font-semibold shadow-md"
+        >
+          Save Notification &amp; Privacy Settings
+        </button>
+      </section>
+
+      {/* Theme, Accent & Chat Wallpaper */}
+      <section className="ma2-glass rounded-3xl p-6 space-y-5">
+        <div className="flex items-center gap-2">
+          <Palette className="w-4 h-4 text-blue-500" />
+          <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+            NOVA CHAT Appearance
+          </h2>
+        </div>
+
         <div>
           <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">
-            Interface Theme
+            Theme Mode
           </label>
           <div className="grid grid-cols-2 gap-2.5">
             {(
               [
-                { id: 'dark', label: 'Obsidian Dark' },
-                { id: 'light', label: 'Silver Light' },
+                { id: 'dark', label: 'Midnight Dark' },
+                { id: 'light', label: 'Daylight Crisp' },
               ] as const
             ).map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setTheme(t.id)}
-                className={`py-2.5 px-3 rounded-xl border text-xs font-medium flex items-center justify-center gap-2 ${
+                className={`py-2.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 ${
                   theme === t.id
-                    ? 'bg-blue-600 text-white border-blue-600'
+                    ? 'bg-gradient-to-r from-blue-600 to-violet-600 text-white border-transparent'
                     : 'border-slate-300 dark:border-white/10 bg-slate-100/70 dark:bg-black/30 text-slate-700 dark:text-slate-300'
                 }`}
               >
-                <Sun className="w-3.5 h-3.5" />
+                {t.id === 'dark' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
                 {t.label}
               </button>
             ))}
           </div>
         </div>
 
-        {/* Accent Color */}
         <div>
           <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">
-            Accent Lighting
+            Accent Color
           </label>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {(
               [
-                { id: 'sapphire', label: 'Electric Blue', dot: 'bg-blue-500' },
-                { id: 'violet', label: 'Neon Violet', dot: 'bg-violet-500' },
-                { id: 'silver', label: 'Metallic Silver', dot: 'bg-slate-400' },
-                { id: 'emerald', label: 'Cyber Mint', dot: 'bg-emerald-500' },
+                { id: 'sapphire', label: 'Nova Blue', dot: 'bg-blue-500' },
+                { id: 'violet', label: 'Cosmic Violet', dot: 'bg-violet-500' },
+                { id: 'silver', label: 'Polar Silver', dot: 'bg-slate-400' },
+                { id: 'emerald', label: 'Aurora Mint', dot: 'bg-emerald-500' },
               ] as Array<{ id: AccentPreset; label: string; dot: string }>
             ).map((ac) => (
               <button
@@ -509,160 +836,35 @@ export function SettingsView({ profile }: SettingsViewProps) {
           </div>
         </div>
 
-        {/* Dynamic Wallpaper */}
+        <div className="pt-2 border-t border-slate-200 dark:border-white/10">
+          <WallpaperCustomizer />
+        </div>
+
         <div>
-          <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">
-            Dynamic Wallpaper
+          <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-2 flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-violet-500" />
+            Motion Intensity
           </label>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            {(
-              [
-                { id: 'nebula', label: 'Particle Nebula' },
-                { id: 'aurora', label: 'Dual Aurora' },
-                { id: 'grid', label: 'Cyber Matrix' },
-                { id: 'minimal', label: 'Clean Studio' },
-              ] as Array<{ id: WallpaperPreset; label: string }>
-            ).map((wp) => (
+          <div className="flex gap-1.5">
+            {(['full', 'subtle', 'reduced'] as AnimationIntensity[]).map((lvl) => (
               <button
-                key={wp.id}
+                key={lvl}
                 type="button"
-                onClick={() => setWallpaper(wp.id)}
-                className={`py-2 px-3 rounded-xl border text-xs font-medium ${
-                  wallpaper === wp.id
-                    ? 'border-blue-500 bg-blue-600/15 text-slate-900 dark:text-white'
+                onClick={() => setAnimationIntensity(lvl)}
+                className={`flex-1 py-2 rounded-xl border text-xs font-medium capitalize ${
+                  animationIntensity === lvl
+                    ? 'bg-blue-600 text-white border-blue-600'
                     : 'border-slate-200 dark:border-white/10 bg-slate-100/70 dark:bg-black/30 text-slate-600 dark:text-slate-300'
                 }`}
               >
-                {wp.label}
+                {lvl}
               </button>
             ))}
           </div>
         </div>
-
-        {/* Animation Intensity + Custom Cursor */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-2 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-violet-500" />
-              Animation Intensity
-            </label>
-            <div className="flex gap-1.5">
-              {(['full', 'subtle', 'reduced'] as AnimationIntensity[]).map((lvl) => (
-                <button
-                  key={lvl}
-                  type="button"
-                  onClick={() => setAnimationIntensity(lvl)}
-                  className={`flex-1 py-2 rounded-xl border text-xs font-medium capitalize ${
-                    animationIntensity === lvl
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : 'border-slate-200 dark:border-white/10 bg-slate-100/70 dark:bg-black/30 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {lvl}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-end">
-            <label className="w-full py-2 px-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/70 dark:bg-black/30 flex items-center justify-between gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
-              <span className="inline-flex items-center gap-1.5">
-                <MousePointer2 className="w-3.5 h-3.5 text-blue-500" />
-                Desktop MA² Cursor Aura
-              </span>
-              <input
-                type="checkbox"
-                checked={customCursor}
-                onChange={(e) => setCustomCursor(e.target.checked)}
-                className="w-4 h-4 accent-blue-600"
-              />
-            </label>
-          </div>
-        </div>
       </section>
 
-      {/* Notification & Privacy Preferences */}
-      <section className="ma2-glass rounded-3xl p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-              Notifications &amp; Privacy
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Control circle alerts, personal push reminders, and directory visibility.
-            </p>
-          </div>
-        </div>
-
-        <div className="divide-y divide-slate-200 dark:divide-white/10">
-          {(
-            [
-              { label: 'New Messages', checked: notifyMessages, set: setNotifyMessages },
-              {
-                label: 'Circle Announcements',
-                checked: notifyAnnouncements,
-                set: setNotifyAnnouncements,
-              },
-              { label: 'Event Invitations', checked: notifyEvents, set: setNotifyEvents },
-              { label: 'Comments on Memories', checked: notifyComments, set: setNotifyComments },
-            ] as const
-          ).map((item) => (
-            <label
-              key={item.label}
-              className="py-3 flex items-center justify-between gap-4 text-sm text-slate-700 dark:text-slate-200 cursor-pointer"
-            >
-              <span>{item.label}</span>
-              <input
-                type="checkbox"
-                checked={item.checked}
-                onChange={(e) => item.set(e.target.checked)}
-                className="w-4 h-4 accent-blue-500"
-              />
-            </label>
-          ))}
-        </div>
-
-        <div className="pt-2">
-          <label className="block text-xs text-slate-500 dark:text-slate-400 mb-2">
-            Directory Bio Visibility
-          </label>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setVisibility('circle')}
-              className={`flex-1 py-2 rounded-xl border text-xs font-medium ${
-                visibility === 'circle'
-                  ? 'bg-blue-600/20 border-blue-500/40 text-slate-900 dark:text-white'
-                  : 'bg-slate-100/70 dark:bg-black/30 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Show Bio to Circle
-            </button>
-            <button
-              type="button"
-              onClick={() => setVisibility('minimal')}
-              className={`flex-1 py-2 rounded-xl border text-xs font-medium ${
-                visibility === 'minimal'
-                  ? 'bg-blue-600/20 border-blue-500/40 text-slate-900 dark:text-white'
-                  : 'bg-slate-100/70 dark:bg-black/30 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Minimal Mode
-            </button>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={savePreferences}
-          disabled={busy}
-          className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
-        >
-          Save Notification &amp; Privacy Settings
-        </button>
-      </section>
-
-      {/* Personal Reminders */}
+      {/* Personal Push Reminders */}
       <section className="ma2-glass rounded-3xl p-6 space-y-4">
         <div className="flex items-center gap-2">
           <AlarmClock className="w-4 h-4 text-violet-500" />
@@ -671,7 +873,7 @@ export function SettingsView({ profile }: SettingsViewProps) {
               Personal Push Reminders
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Schedule a personal reminder alert that opens directly to your chosen MA² screen.
+              Schedule a push reminder that opens directly to your chosen NOVA CHAT screen.
             </p>
           </div>
         </div>
@@ -683,7 +885,7 @@ export function SettingsView({ profile }: SettingsViewProps) {
             maxLength={100}
             value={remTitle}
             onChange={(e) => setRemTitle(e.target.value)}
-            placeholder="Reminder title (e.g. Join study sprint)"
+            placeholder="Reminder title (e.g. Join group call)"
             className="px-3.5 py-2.5 rounded-xl ma2-input text-xs focus:outline-none focus:border-blue-500"
           />
           <input
@@ -702,8 +904,9 @@ export function SettingsView({ profile }: SettingsViewProps) {
           >
             <option value="messages">Open Chats</option>
             <option value="connect">Open Calls</option>
-            <option value="stories">Open Status</option>
-            <option value="friends">Open People</option>
+            <option value="stories">Open Stories</option>
+            <option value="friends">Open Friends</option>
+            <option value="rooms">Open NOVA Rooms</option>
           </select>
           <div className="flex gap-2">
             <select
@@ -721,7 +924,7 @@ export function SettingsView({ profile }: SettingsViewProps) {
             <button
               type="submit"
               disabled={savingRem || !remTitle.trim()}
-              className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap"
+              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap"
             >
               {savingRem ? 'Saving...' : 'Schedule'}
             </button>
@@ -759,12 +962,12 @@ export function SettingsView({ profile }: SettingsViewProps) {
         )}
       </section>
 
-      {/* Password Security */}
+      {/* Password & Session Security */}
       <section className="ma2-glass rounded-3xl p-6 space-y-4">
         <div className="flex items-center gap-2">
           <KeyRound className="w-4 h-4 text-blue-500" />
           <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-            Password Security
+            Account Security
           </h2>
         </div>
 
@@ -790,28 +993,19 @@ export function SettingsView({ profile }: SettingsViewProps) {
             <button
               type="submit"
               disabled={busy}
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white"
+              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white"
             >
               Update Password
             </button>
           </form>
         ) : (
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Your account is authenticated via Google Sign-In. Manage your password directly through
-            your Google Account security settings.
+            Your NOVA CHAT account uses Google Sign-In. Manage password and 2FA settings through your
+            Google Account.
           </p>
         )}
-      </section>
 
-      {/* Session Controls */}
-      <section className="ma2-glass rounded-3xl p-6 space-y-4">
-        <div className="flex items-center gap-2">
-          <ShieldAlert className="w-4 h-4 text-violet-500" />
-          <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-            Session Management
-          </h2>
-        </div>
-        <div className="flex flex-wrap gap-3">
+        <div className="pt-3 border-t border-slate-200 dark:border-white/10 flex flex-wrap gap-3">
           <button
             type="button"
             onClick={() => void handleSignOut()}
@@ -828,8 +1022,8 @@ export function SettingsView({ profile }: SettingsViewProps) {
             disabled={busy}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-rose-500/35 bg-rose-500/15 hover:bg-rose-500/25 text-xs font-medium text-rose-700 dark:text-rose-200"
           >
-            <LogOut className="w-4 h-4" />
-            Log Out From All Devices
+            <ShieldAlert className="w-4 h-4" />
+            Log Out All Devices
           </button>
         </div>
       </section>

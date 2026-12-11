@@ -83,7 +83,7 @@ const MODES: Array<{
   {
     id: 'general',
     label: 'Ask Anything',
-    promptPlaceholder: 'Ask a question or brainstorm with MA² Assistant...',
+    promptPlaceholder: 'Ask a question or brainstorm with NOVA AI...',
     icon: Sparkles,
   },
   {
@@ -185,7 +185,7 @@ export function AssistantView({
     {
       id: 'welcome',
       role: 'model',
-      text: `Hi ${currentUser.displayName}! I'm your private MA² AI Control companion. Tap one of the quick action chips below or ask me to summarize announcements, organize study schedules, plan circle events, translate snippets, or generate interactive quizzes.`,
+      text: `Hi ${currentUser.displayName}! I'm your private NOVA AI companion. Tap one of the quick action chips below or ask me to summarize announcements, organize study schedules, plan circle events, translate messages, or generate interactive quizzes.`,
     },
   ]);
 
@@ -193,7 +193,7 @@ export function AssistantView({
 
   const fetchWithAuthRetry = async (url: string, init: RequestInit): Promise<Response> => {
     if (!auth.currentUser) {
-      throw new Error('Please sign in with a verified email to use MA² AI Assistant.');
+      throw new Error('Please sign in with a verified email to use NOVA AI.');
     }
     let token = await auth.currentUser.getIdToken();
     let res = await fetch(url, {
@@ -515,7 +515,7 @@ export function AssistantView({
             </div>
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                MA² AI Control
+                NOVA AI Assistant
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Consent-gated helper for summaries, schedules, event planning, translations &amp; quizzes
@@ -794,7 +794,7 @@ export function AssistantView({
         ))}
         {loading && (
           <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
-            MA² AI Control is thinking...
+            NOVA AI is thinking...
           </div>
         )}
       </div>

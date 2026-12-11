@@ -4,41 +4,59 @@ import {
   Ban,
   Check,
   Copy,
+  DoorOpen,
   Flag,
   MessageSquare,
   PhoneCall,
   Search,
   Share2,
   Sparkles,
+  UserCheck,
+  UserPlus,
   Users,
   Video,
 } from 'lucide-react';
-import { OperationType, db, handleFirestoreError, toMillis } from '../lib/firebase';
-import type { Profile } from '../types/ma2';
+import {
+  OperationType,
+  db,
+  formatRelativeTime,
+  handleFirestoreError,
+  toMillis,
+} from '../lib/firebase';
+import { dispatchPushActivity } from '../hooks/usePushNotifications';
+import type { AppNotification, NavSection, Profile } from '../types/ma2';
 import { MemberAvatar } from '../components/MemberAvatar';
 
 interface FriendsViewProps {
   currentUser: Profile;
   friends: Profile[];
+  notifications?: AppNotification[];
   onStartDirectChat: (friend: Profile) => Promise<void>;
   onStartCall?: (opts: {
     title: string;
     callType: 'voice' | 'video' | 'group';
     inviteeUids: string[];
   }) => Promise<void>;
+  onNavigate?: (tab: NavSection) => void;
 }
 
-type FilterMode = 'all' | 'online';
+type FilterMode = 'all' | 'online' | 'recent' | 'requests';
+
+export function formatNovaMemberId(uid: string): string {
+  return `NOVA-${uid.slice(0, 8).toUpperCase()}`;
+}
 
 export function formatMa2MemberId(uid: string): string {
-  return `MA2-${uid.slice(0, 8).toUpperCase()}`;
+  return formatNovaMemberId(uid);
 }
 
 export function FriendsView({
   currentUser,
   friends,
+  notifications = [],
   onStartDirectChat,
   onStartCall,
+  onNavigate,
 }: FriendsViewProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
@@ -46,16 +64,37 @@ export function FriendsView({
   const [reportReason, setReportReason] = useState('');
   const [reportSent, setReportSent] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
+  const [sentRequests, setSentRequests] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(`novachat_friend_reqs_${currentUser.uid}`);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
 
   const blockedSet = useMemo(() => new Set(currentUser.blockedUids || []), [currentUser.blockedUids]);
 
+  const incomingRequests = useMemo(
+    () =>
+      notifications.filter(
+        (n) => !n.read && n.title.toLowerCase().includes('friend request') && n.senderUid !== currentUser.uid,
+      ),
+    [notifications, currentUser.uid],
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const recentCutoff = Date.now() - 24 * 60 * 60 * 1000;
     return friends
       .filter((f) => {
         if (filter === 'online' && !f.isOnline) return false;
+        if (filter === 'recent' && !f.isOnline && toMillis(f.lastActiveAt) < recentCutoff) {
+          return false;
+        }
         if (!q) return true;
-        const memberId = formatMa2MemberId(f.uid).toLowerCase();
+        const memberId = formatNovaMemberId(f.uid).toLowerCase();
         return (
           f.displayName.toLowerCase().includes(q) ||
           f.username.toLowerCase().includes(q) ||
@@ -67,7 +106,7 @@ export function FriendsView({
         if (a.uid === currentUser.uid) return 1;
         if (b.uid === currentUser.uid) return -1;
         if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
-        return a.displayName.localeCompare(b.displayName);
+        return toMillis(b.lastActiveAt) - toMillis(a.lastActiveAt);
       });
   }, [friends, filter, search, currentUser.uid]);
 
@@ -82,8 +121,8 @@ export function FriendsView({
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
         await navigator.share({
-          title: 'Join me on MA²',
-          text: `Message and call me on MA² (@${currentUser.username})`,
+          title: 'Join me on NOVA CHAT',
+          text: `Message and call me on NOVA CHAT (@${currentUser.username})`,
           url,
         });
         return;
@@ -92,6 +131,65 @@ export function FriendsView({
       }
     }
     copyText(url, 'share_app');
+  };
+
+  const handleSendFriendRequest = async (target: Profile) => {
+    if (target.uid === currentUser.uid || sentRequests.includes(target.uid)) return;
+    try {
+      await addDoc(collection(db, 'notifications'), {
+        recipientUid: target.uid,
+        senderUid: currentUser.uid,
+        type: 'system',
+        title: `Friend request from ${currentUser.displayName}`,
+        body: `@${currentUser.username} wants to connect with you on NOVA CHAT.`,
+        linkTab: 'friends',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+      void dispatchPushActivity({
+        recipientUids: [target.uid],
+        title: `Friend request from ${currentUser.displayName}`,
+        body: `@${currentUser.username} wants to connect on NOVA CHAT.`,
+        tab: 'friends',
+        category: 'friend_request',
+      });
+      const next = [...sentRequests, target.uid].slice(0, 200);
+      setSentRequests(next);
+      try {
+        window.localStorage.setItem(`novachat_friend_reqs_${currentUser.uid}`, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'notifications');
+    }
+  };
+
+  const handleRespondFriendRequest = async (notif: AppNotification, accept: boolean) => {
+    try {
+      await updateDoc(doc(db, 'notifications', notif.id), { read: true });
+      if (accept && notif.senderUid) {
+        await addDoc(collection(db, 'notifications'), {
+          recipientUid: notif.senderUid,
+          senderUid: currentUser.uid,
+          type: 'system',
+          title: `${currentUser.displayName} accepted your friend request`,
+          body: `You are now connected with @${currentUser.username} on NOVA CHAT.`,
+          linkTab: 'friends',
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+        void dispatchPushActivity({
+          recipientUids: [notif.senderUid],
+          title: `${currentUser.displayName} accepted your friend request`,
+          body: `Start messaging @${currentUser.username} on NOVA CHAT.`,
+          tab: 'friends',
+          category: 'friend_accepted',
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `notifications/${notif.id}`);
+    }
   };
 
   const toggleBlock = async (targetUid: string) => {
@@ -141,29 +239,41 @@ export function FriendsView({
   return (
     <div className="space-y-5">
       {/* Header & Search Controls */}
-      <section className="rounded-3xl border border-slate-200/90 dark:border-white/10 bg-white/90 dark:bg-[#0D1322]/90 backdrop-blur-xl p-5 sm:p-6 space-y-4">
+      <section className="rounded-3xl border border-slate-200/90 dark:border-white/10 bg-white/90 dark:bg-[#0D1324]/90 backdrop-blur-xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-              People
+              NOVA Friends
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {friends.length} people on MA² · {onlineCount} online now
+              {friends.length} members on NOVA CHAT · {onlineCount} online now
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleShareApp()}
-            className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors self-start sm:self-auto"
-          >
-            {copiedKey === 'share_app' ? (
-              <Check className="w-3.5 h-3.5" />
-            ) : (
-              <Share2 className="w-3.5 h-3.5" />
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('rooms')}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-blue-500/30 bg-blue-600/10 hover:bg-blue-600/20 text-blue-700 dark:text-sky-300 text-xs font-semibold transition-colors"
+              >
+                <DoorOpen className="w-3.5 h-3.5" />
+                NOVA Rooms
+              </button>
             )}
-            <span>{copiedKey === 'share_app' ? 'App Link Copied' : 'Share MA² Link'}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => void handleShareApp()}
+              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:brightness-110 text-white text-xs font-semibold transition-all shadow-md shadow-blue-900/25"
+            >
+              {copiedKey === 'share_app' ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedKey === 'share_app' ? 'Invite Link Copied' : 'Share NOVA Link'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -173,25 +283,30 @@ export function FriendsView({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by name, @username, or bio..."
+              placeholder="Search by name, @username, NOVA ID, or bio..."
               className="w-full pl-10 pr-4 py-2.5 rounded-xl ma2-input text-sm focus:outline-none focus:border-blue-500"
             />
           </div>
 
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black/40 border border-slate-200 dark:border-white/10 self-start md:self-auto">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black/40 border border-slate-200 dark:border-white/10 self-start md:self-auto overflow-x-auto max-w-full">
             {(
               [
                 { id: 'all', label: `All (${friends.length})` },
                 { id: 'online', label: `Online (${onlineCount})` },
+                { id: 'recent', label: 'Recent' },
+                {
+                  id: 'requests',
+                  label: `Requests${incomingRequests.length > 0 ? ` (${incomingRequests.length})` : ''}`,
+                },
               ] as const
             ).map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setFilter(tab.id)}
-                className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
                   filter === tab.id
-                    ? 'bg-white dark:bg-blue-600 text-slate-900 dark:text-white shadow-sm'
+                    ? 'bg-gradient-to-r from-blue-600 to-violet-600 text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
@@ -202,15 +317,73 @@ export function FriendsView({
         </div>
       </section>
 
-      {/* People Grid */}
-      {filtered.length === 0 ? (
-        <div className="rounded-3xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#0D1322]/80 p-10 text-center space-y-2">
+      {/* Incoming Friend Requests View */}
+      {filter === 'requests' ? (
+        incomingRequests.length === 0 ? (
+          <div className="rounded-3xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#0D1324]/80 p-10 text-center space-y-2">
+            <UserCheck className="w-8 h-8 text-blue-500 mx-auto" />
+            <p className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              No pending friend requests
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              When someone sends you a NOVA CHAT friend request, it will appear right here.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {incomingRequests.map((req) => {
+              const sender = friends.find((f) => f.uid === req.senderUid);
+              return (
+                <div
+                  key={req.id}
+                  className="rounded-2xl border border-blue-500/25 bg-white/90 dark:bg-[#0D1324]/90 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <MemberAvatar
+                      src={sender?.avatarUrl || ''}
+                      name={sender?.displayName || req.title}
+                      size="sm"
+                      isOnline={sender?.isOnline}
+                      showPresence
+                    />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {req.title}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {req.body} · {formatRelativeTime(req.createdAt)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleRespondFriendRequest(req, true)}
+                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 text-white text-xs font-semibold"
+                    >
+                      Accept
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRespondFriendRequest(req, false)}
+                      className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-600 dark:text-slate-300"
+                    >
+                      Decline
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : filtered.length === 0 ? (
+        <div className="rounded-3xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#0D1324]/80 p-10 text-center space-y-2">
           <Users className="w-8 h-8 text-slate-400 mx-auto" />
           <p className="font-display text-base font-semibold text-slate-900 dark:text-white">
             No matching people found
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Try a different search or share the MA² link to bring friends in.
+            Try a different search or share the NOVA CHAT link to invite friends.
           </p>
         </div>
       ) : (
@@ -224,11 +397,12 @@ export function FriendsView({
               : 'Member';
             const isSelf = friend.uid === currentUser.uid;
             const isBlocked = blockedSet.has(friend.uid);
+            const requestSent = sentRequests.includes(friend.uid);
 
             return (
               <div
                 key={friend.uid}
-                className="rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/90 dark:bg-[#0D1322]/90 backdrop-blur-xl p-5 flex flex-col justify-between gap-4 hover:border-blue-500/30 transition-colors"
+                className="rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/90 dark:bg-[#0D1324]/90 backdrop-blur-xl p-5 flex flex-col justify-between gap-4 hover:border-blue-500/35 transition-colors"
               >
                 <div className="space-y-3">
                   <div className="flex items-center gap-3 min-w-0">
@@ -249,7 +423,7 @@ export function FriendsView({
                       <button
                         type="button"
                         onClick={() => copyText(`@${friend.username}`, `handle_${friend.uid}`)}
-                        className="inline-flex items-center gap-1 text-xs font-mono text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                        className="inline-flex items-center gap-1 text-xs font-mono text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-sky-400 transition-colors"
                         title="Copy username"
                       >
                         <span className="truncate">@{friend.username}</span>
@@ -263,7 +437,7 @@ export function FriendsView({
                   </div>
 
                   {friend.customBadge && (
-                    <p className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                    <p className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-sky-400">
                       <Sparkles className="w-3 h-3" />
                       {friend.customBadge}
                     </p>
@@ -271,8 +445,8 @@ export function FriendsView({
 
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed min-h-[32px]">
                     {friend.profileVisibility === 'minimal' && !isSelf
-                      ? 'Available on MA².'
-                      : friend.bio || 'Available on MA².'}
+                      ? 'Available on NOVA CHAT.'
+                      : friend.bio || 'Available on NOVA CHAT.'}
                   </p>
                 </div>
 
@@ -285,20 +459,42 @@ export function FriendsView({
                           : 'text-slate-500'
                       }
                     >
-                      {friend.isOnline ? 'Online' : 'Offline'}
+                      {friend.isOnline
+                        ? 'Online'
+                        : friend.lastActiveAt
+                          ? `Active ${formatRelativeTime(friend.lastActiveAt)}`
+                          : 'Offline'}
                     </span>
                     <span className="font-mono tabular-nums">Joined {joinedDate}</span>
                   </div>
 
                   {!isSelf && (
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => void onStartDirectChat(friend)}
-                        className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors"
+                        className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:brightness-110 text-white text-xs font-semibold transition-all"
                       >
                         <MessageSquare className="w-3.5 h-3.5" />
                         Message
+                      </button>
+                      <button
+                        type="button"
+                        disabled={requestSent}
+                        onClick={() => void handleSendFriendRequest(friend)}
+                        title={requestSent ? 'Friend request sent' : 'Send friend request'}
+                        aria-label={`Send friend request to ${friend.displayName}`}
+                        className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl border transition-colors ${
+                          requestSent
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
+                            : 'border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 text-violet-600 dark:text-violet-300'
+                        }`}
+                      >
+                        {requestSent ? (
+                          <UserCheck className="w-4 h-4" />
+                        ) : (
+                          <UserPlus className="w-4 h-4" />
+                        )}
                       </button>
                       {onStartCall && !isBlocked && (
                         <>
@@ -328,7 +524,7 @@ export function FriendsView({
                             }
                             aria-label={`Video call ${friend.displayName}`}
                             title="Video call"
-                            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl border border-blue-500/35 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-300 transition-colors"
+                            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl border border-blue-500/35 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-sky-300 transition-colors"
                           >
                             <Video className="w-4 h-4" />
                           </button>
@@ -374,13 +570,13 @@ export function FriendsView({
           <form
             onSubmit={submitReport}
             onClick={(e) => e.stopPropagation()}
-            className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0D1322] p-6 max-w-md w-full space-y-4 shadow-2xl"
+            className="rounded-3xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0D1324] p-6 max-w-md w-full space-y-4 shadow-2xl"
           >
             <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
               Report @{reportingMember.username}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Let us know what happened so we can keep MA² safe.
+              Let us know what happened so we can keep NOVA CHAT safe.
             </p>
             {reportSent ? (
               <p className="text-sm text-emerald-600 dark:text-emerald-400 font-medium">

@@ -24,3 +24,7 @@
 10. ID poisoning: `posts/{1500_char_id}` create -> `PERMISSION_DENIED`.
 11. Timestamp backdating: `messages/{id}` create with client-forged `createdAt` != `request.time` -> `PERMISSION_DENIED`.
 12. Deleting another member's post: `posts/{id}` delete where `authorId != request.auth.uid` by non-admin -> `PERMISSION_DENIED`.
+13. E2EE user overwrite/delete: `users/{otherUid}` create/update or any `users/{uid}` delete -> `PERMISSION_DENIED`.
+14. E2EE non-participant chat/message access: `chats/{chatId}` or `chats/{chatId}/messages/{messageId}` read/create by non-participant -> `PERMISSION_DENIED`.
+15. E2EE participant list tampering: `chats/{chatId}` update modifying `participants` or creating chat with `participants.size() != 2` -> `PERMISSION_DENIED`.
+16. E2EE message forgery/mutation: `chats/{chatId}/messages/{messageId}` create with spoofed `senderId` or missing `ciphertext`/`iv`, or any `update`/`delete` -> `PERMISSION_DENIED`.

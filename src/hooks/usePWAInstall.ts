@@ -5,7 +5,8 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
-export const MA2_APP_VERSION = '3.0.0';
+export const NOVA_APP_VERSION = '4.0.0';
+export const MA2_APP_VERSION = NOVA_APP_VERSION;
 
 let globalDeferredPrompt: BeforeInstallPromptEvent | null = null;
 let globalIsInstalled = false;
@@ -123,13 +124,25 @@ export function usePWAInstall() {
     }
   };
 
+  const checkForUpdates = async (): Promise<boolean> => {
+    if (!supportsServiceWorker) return false;
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) return false;
+      await reg.update();
+      return Boolean(reg.waiting);
+    } catch {
+      return false;
+    }
+  };
+
   const dismissSuccessScreen = () => {
     globalJustInstalled = false;
     notifyListeners();
   };
 
   return {
-    appVersion: MA2_APP_VERSION,
+    appVersion: NOVA_APP_VERSION,
     canInstallNative: Boolean(globalDeferredPrompt),
     supportsInstall,
     supportsServiceWorker,
@@ -141,6 +154,7 @@ export function usePWAInstall() {
     isSafari,
     isInIframe,
     promptInstall,
+    checkForUpdates,
     dismissSuccessScreen,
   };
 }

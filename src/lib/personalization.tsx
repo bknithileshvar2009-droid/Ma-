@@ -1,6 +1,14 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from './firebase';
+import {
+  type ChatWallpaperConfig,
+  DEFAULT_CHAT_WALLPAPER,
+  computeWallpaperCss,
+  legacyPresetToWallpaperConfig,
+  sanitizeWallpaperConfig,
+  wallpaperConfigToLegacyPreset,
+} from './wallpapers';
 import type {
   AccentPreset,
   AnimationIntensity,
@@ -13,12 +21,15 @@ interface PersonalizationState {
   theme: ThemePreference;
   accentColor: AccentPreset;
   wallpaper: WallpaperPreset;
+  wallpaperConfig: ChatWallpaperConfig;
   animationIntensity: AnimationIntensity;
   customCursor: boolean;
   hiddenWidgets: string[];
   setTheme: (theme: ThemePreference, persist?: boolean) => void;
   setAccentColor: (accent: AccentPreset, persist?: boolean) => void;
   setWallpaper: (wallpaper: WallpaperPreset, persist?: boolean) => void;
+  setWallpaperConfig: (config: ChatWallpaperConfig, persist?: boolean) => void;
+  resetWallpaperConfig: () => void;
   setAnimationIntensity: (intensity: AnimationIntensity, persist?: boolean) => void;
   setCustomCursor: (enabled: boolean, persist?: boolean) => void;
   toggleWidget: (widgetId: string) => void;
@@ -43,6 +54,7 @@ function loadLocalPrefs() {
       theme: ThemePreference;
       accentColor: AccentPreset;
       wallpaper: WallpaperPreset;
+      wallpaperConfig: ChatWallpaperConfig;
       animationIntensity: AnimationIntensity;
       customCursor: boolean;
       hiddenWidgets: string[];
@@ -69,6 +81,15 @@ export function PersonalizationProvider({
   const [wallpaper, setWallpaperState] = useState<WallpaperPreset>(
     profile?.wallpaper || initial.wallpaper || 'nebula',
   );
+  const [wallpaperConfig, setWallpaperConfigState] = useState<ChatWallpaperConfig>(() => {
+    if (initial.wallpaperConfig) {
+      return sanitizeWallpaperConfig(initial.wallpaperConfig);
+    }
+    if (profile?.wallpaper) {
+      return legacyPresetToWallpaperConfig(profile.wallpaper);
+    }
+    return DEFAULT_CHAT_WALLPAPER;
+  });
   const [animationIntensity, setAnimationState] = useState<AnimationIntensity>(
     profile?.animationIntensity || initial.animationIntensity || 'full',
   );
@@ -97,7 +118,7 @@ export function PersonalizationProvider({
     profile?.customCursor,
   ]);
 
-  // Apply DOM theme class, CSS variables, and reduced-motion class
+  // Apply DOM theme class, CSS variables, wallpaper variables, and reduced-motion class
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -117,6 +138,11 @@ export function PersonalizationProvider({
     root.style.setProperty('--ma2-accent-2', token.secondary);
     root.style.setProperty('--ma2-accent-glow', token.glow);
 
+    const computedWall = computeWallpaperCss(wallpaperConfig, theme);
+    root.style.setProperty('--nova-chat-bg', computedWall.baseBackground);
+    root.style.setProperty('--nova-chat-pattern', computedWall.patternImage);
+    root.style.setProperty('--nova-chat-pattern-size', computedWall.patternSize);
+
     try {
       localStorage.setItem(
         STORAGE_KEY,
@@ -124,6 +150,7 @@ export function PersonalizationProvider({
           theme,
           accentColor,
           wallpaper,
+          wallpaperConfig,
           animationIntensity,
           customCursor,
           hiddenWidgets,
@@ -132,7 +159,15 @@ export function PersonalizationProvider({
     } catch {
       // Ignore storage quota issues
     }
-  }, [theme, accentColor, wallpaper, animationIntensity, customCursor, hiddenWidgets]);
+  }, [
+    theme,
+    accentColor,
+    wallpaper,
+    wallpaperConfig,
+    animationIntensity,
+    customCursor,
+    hiddenWidgets,
+  ]);
 
   const persistField = (fields: Record<string, unknown>) => {
     if (!profile || profile.status !== 'approved') return;
@@ -146,6 +181,7 @@ export function PersonalizationProvider({
     theme,
     accentColor,
     wallpaper,
+    wallpaperConfig,
     animationIntensity,
     customCursor,
     hiddenWidgets,
@@ -159,7 +195,20 @@ export function PersonalizationProvider({
     },
     setWallpaper: (next, persist = true) => {
       setWallpaperState(next);
+      setWallpaperConfigState(legacyPresetToWallpaperConfig(next));
       if (persist) persistField({ wallpaper: next });
+    },
+    setWallpaperConfig: (next, persist = true) => {
+      const clean = sanitizeWallpaperConfig(next);
+      const legacy = wallpaperConfigToLegacyPreset(clean);
+      setWallpaperConfigState(clean);
+      setWallpaperState(legacy);
+      if (persist) persistField({ wallpaper: legacy });
+    },
+    resetWallpaperConfig: () => {
+      setWallpaperConfigState(DEFAULT_CHAT_WALLPAPER);
+      setWallpaperState('nebula');
+      persistField({ wallpaper: 'nebula' });
     },
     setAnimationIntensity: (next, persist = true) => {
       setAnimationState(next);

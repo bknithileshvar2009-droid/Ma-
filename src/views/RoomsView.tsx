@@ -342,7 +342,7 @@ export function RoomsView({
         <div className="p-4 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              MA² Rooms
+              NOVA Rooms
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               Topic & private friend spaces
@@ -601,7 +601,7 @@ export function RoomsView({
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-                Create MA² Room
+                Create NOVA Room
               </h3>
               <button type="button" onClick={() => setCreateOpen(false)}>
                 <X className="w-4 h-4 text-slate-400" />
